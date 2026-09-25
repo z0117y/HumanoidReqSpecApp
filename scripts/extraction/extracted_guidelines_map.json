@@ -1,0 +1,486 @@
+{
+  "1": {
+    "title": "Project Details",
+    "guidelines": "This section captures the front matter (i.e. document identification details, table of contents, list of figures, and so on) of the respective requirement specification(s). If the same team is in-charge of producing the four different requirement specifications in a shared file, this section can serve as the first section of the file. However, if different teams are in-charge of producing the four different requirement specifications, regardless of in a shared file or in four different files, this section can be inserted as the first section that precedes the “overview” section of each of the requirement specification. For examples, for Business Requirements Specification (BusinessRS), this section can be inserted before “3.1 BusinessRS overview”; for Stakeholder Requirements Specification (StakeholderRS), this section can be inserted before “4.1 StakeholderRS overview”, and so on. The “Project name” and “Name of humanoid robot” under the “Document Identification Details” of each of the requirement specifications should be the same, to signify that these requirement specifications are for the same humanoid robot of the same project."
+  },
+  "1.1": {
+    "title": "Document Identification / Revisions",
+    "guidelines": ""
+  },
+  "1.2": {
+    "title": "Table of Contents",
+    "guidelines": "Lists all sections, subsections, and appendices in the document with page numbers for easy navigation."
+  },
+  "1.3": {
+    "title": "List of Figures",
+    "guidelines": "Provides a numbered list of all figures (e.g., diagrams, illustrations, and graphs) contained in the document and their page numbers."
+  },
+  "1.4": {
+    "title": "List of Tables",
+    "guidelines": "Provides a numbered list of all tables contained in the document and their page numbers."
+  },
+  "1.5": {
+    "title": "References",
+    "guidelines": ""
+  },
+  "1.5.1": {
+    "title": "Compliance",
+    "guidelines": "Provides references for compliance with regulations, industry standards, or guidelines."
+  },
+  "1.5.2": {
+    "title": "Guidance",
+    "guidelines": "Provide references to documents or standards that serve as non- binding guidance or best practices related to the project."
+  },
+  "1.6": {
+    "title": "Terms and Definitions",
+    "guidelines": "Define any specific terms or phrases used in the document that may require clarification by the reader."
+  },
+  "1.7": {
+    "title": "Acronyms and Abbreviations",
+    "guidelines": "List and explain all acronyms and abbreviations used throughout the document to ensure clarity."
+  },
+  "2": {
+    "title": "Requirement Traceability Matrix (RTM)",
+    "guidelines": ""
+  },
+  "3": {
+    "title": "Business Requirements Specification (BusinessRS)",
+    "guidelines": ""
+  },
+  "3.1": {
+    "title": "BusinessRS overview",
+    "guidelines": "A Business Requirements Specification (BusinessRS) describes the organization's (acquirer’s) motivation for why the system/software/service of interest is being developed or changed. It also defines processes and policies/rules under which the system is/will be used and documents the top- level requirements from the perspective of stakeholders (such as users, operators, maintainers). Therefore, personnel from the business management level of the acquirer should actively participate or lead the development of BusinessRS. This section shows a recommended structure of BusinessRS."
+  },
+  "3.2": {
+    "title": "Business purpose",
+    "guidelines": "Describe how the proposed system will contribute to meeting business objectives."
+  },
+  "3.3": {
+    "title": "Business scope",
+    "guidelines": "Identify the business domain by name.\n\nDefine range of business activities included in the business domain stated.\n\nDescribe the scope of the system to be developed or changed, including business activities to be supported by the proposed system."
+  },
+  "3.4": {
+    "title": "Business overview",
+    "guidelines": "Describe major internal divisions and external entities of the business domain concerned and how they are interrelated. A diagrammatic description is recommended."
+  },
+  "3.5": {
+    "title": "Major stakeholders",
+    "guidelines": "List the major stakeholders or the classes of stakeholders and describe how they will influence the organization and business or can be related to the development and operation of the proposed system."
+  },
+  "3.6": {
+    "title": "Business management requirements",
+    "guidelines": ""
+  },
+  "3.6.1": {
+    "title": "Business environment",
+    "guidelines": "Define the external and internal environmental factors that must be considered when understanding the business and eliciting stakeholder requirements to develop or modify the system. These factors should include potential influences on the business and the system, such as market trends, laws and regulations, social responsibilities, and the technological foundation."
+  },
+  "3.6.2": {
+    "title": "Mission, goals and objective",
+    "guidelines": "Describe the business outcomes to be achieved through or by the proposed system."
+  },
+  "3.6.3": {
+    "title": "Business model",
+    "guidelines": "Describe the methods by which the business goals are expected to be achieved. Focus on the approaches supported by the system to be developed or modified, including aspects such as products and services, geographic regions and locations, distribution channels, business alliances, partnerships, and the financial and revenue model."
+  },
+  "3.6.4": {
+    "title": "Information environment",
+    "guidelines": "Describe the overall strategy for organization-wide decisions on common frameworks for multiple information systems. This should include the following elements:  Project Portfolio – When multiple system projects are ongoing or planned to achieve the same business goal, outline the priorities, relative positioning, and potential constraints arising from the portfolio management strategy.  Long-Term System Plan – If a common system infrastructure or architecture has been established or planned, describe it as a constraint on potential design decisions.  Database Configuration – Specify the organization-level database configuration plan, including any constraints on the availability and accessibility of global organizational data."
+  },
+  "3.7": {
+    "title": "Business operational requirements",
+    "guidelines": ""
+  },
+  "3.7.1": {
+    "title": "Business processes",
+    "guidelines": "Describe the procedures for business activities and any system interfaces involved. This section explains how and where the system supports business functions. Business processes should be organized in a hierarchy, each uniquely named and numbered. A diagram showing the sequence of activities for each process should be provided."
+  },
+  "3.7.2": {
+    "title": "Business operational policies and rules",
+    "guidelines": "Describe the logical propositions and conditions governing the business processes. These may include conditions to start, branch, or end a sequence of activities, decision criteria within processes, or formulas for evaluating quantities. These rules will likely be addressed in the SystemRS and SoftwareRS functional requirements. Each policy or rule should be uniquely named, numbered, and referenced in the relevant business process description."
+  },
+  "3.7.3": {
+    "title": "Business operational constraints",
+    "guidelines": "Describe conditions to be imposed when conducting the business process. These may include performance constraints (e.g., the process must be completed within one day after the triggering event) or management requirements such as \"each occurrence of the process must be monitored and recorded\"."
+  },
+  "3.7.4": {
+    "title": "Business operational modes and states",
+    "guidelines": "Describe how business operations are conducted during unstable or high-demand conditions, such as periods of extreme activity due to intense events. This also includes manual operation modes for situations where the proposed system is unavailable due to unexpected accidents or natural disasters."
+  },
+  "3.7.5": {
+    "title": "Business operational quality",
+    "guidelines": "Define the level of quality required for the business operation. This includes factors like how quickly a process needs to be completed and its reliability."
+  },
+  "3.7.6": {
+    "title": "Business structure",
+    "guidelines": "Analyze the business' organizational, role, geographic, and resource- sharing structures. Ensure the system's functions align with these structures and adapt to future changes."
+  },
+  "3.8": {
+    "title": "Preliminary operational concept of proposed system",
+    "guidelines": ""
+  },
+  "3.8.1": {
+    "title": "Preliminary operational concept",
+    "guidelines": "Outline the system's operational functions, including policies, constraints, description, modes of operation, user classes, and support environment."
+  },
+  "3.8.2": {
+    "title": "Preliminary operational scenario",
+    "guidelines": "Provide detailed scenarios showcasing how users, operators, and maintainers interact with the system during key business processes. Each scenario should have a unique name and number and be referenced in the business process description in Section 3.7.1."
+  },
+  "3.9": {
+    "title": "Project Constraints",
+    "guidelines": "Identify the factors limiting the project's budget and timeline."
+  },
+  "4": {
+    "title": "Stakeholder Requirements Specification (StakeholderRS)",
+    "guidelines": ""
+  },
+  "4.1": {
+    "title": "StakeholderRS overview",
+    "guidelines": "The stakeholder needs are transformed into a set of stakeholder requirements which are captured in this StakeholderRS. A StakeholderRS should be specified by the Business Analyst or Requirements Engineer (who is responsible for collecting, analyzing, clarifying, negotiating, documenting and structuring stakeholder requirements) with active participation of stakeholders from the business operational level of the acquirer. This section shows a recommended structure of StakeholderRS. The earlier sections of StakeholderRS are the same as Sections 3.2 to 3.6.4 of BusinessRS and therefore not repeated in StakeholderRS."
+  },
+  "4.2": {
+    "title": "System operational requirements",
+    "guidelines": ""
+  },
+  "4.2.1": {
+    "title": "System processes",
+    "guidelines": "Explain how the system aligns with business activities and processes. Map system processes to the corresponding business processes using a numbered structure. Each system process should be uniquely named and visualized as a sequence of activities."
+  },
+  "4.2.2": {
+    "title": "System operational policies and rules",
+    "guidelines": "Describe how business operational policies and rules in Section 3.7.2 of BusinessRS will be addressed in functional requirements in the SystemRS and SoftwareRS. Each policy or rule should have a unique name and number and be referenced in the business process descriptions."
+  },
+  "4.2.3": {
+    "title": "System operational constraints",
+    "guidelines": "Specify the system conditions and functional requirements needed to support the business process. These conditions may influence system performance and be documented in the SystemRS."
+  },
+  "4.2.4": {
+    "title": "System operational modes and states",
+    "guidelines": "Describe operational modes and states to support system operation."
+  },
+  "4.2.5": {
+    "title": "System operational quality",
+    "guidelines": "Establish the desired quality standards for the system, including performance, compatibility, reliability, security, maintainability, and portability. Consider the relative importance of these factors based on specific business needs."
+  },
+  "4.3": {
+    "title": "Stakeholders/Users requirements",
+    "guidelines": "From a requirement engineering perspective, stakeholders vary from project to project. A minimum set of stakeholders include users and acquirers/purchasers. Users and acquirers/purchasers may not be the same. It may be necessary to include two other groups of stakeholders, which are, organization developing, maintaining, or operating the system or software; and relevant regulatory authorities. User requirements – Define requirements that meet identified user needs. They include use-related quality criteria like usability, interaction requirements to achieve outcomes, and any design constraints. An example of a user requirement is the “Initiate Tour” requirement for the Tourist as can be seen in the use case diagram for the Humanoid Tourist Guide System (Figure 4.3.2). Acquirer requirements - Define system goals from the purchaser's perspective, such as alignment with business objectives, cost constraints, delivery timelines, and any specific system capabilities required. An example of an acquirer requirement is the “Generate Report” requirement for the Tourist Attraction Operator as can be seen in the use case diagram for the Humanoid Tourist Guide System (Figure 4.3.2). Developer/Maintainer/Operator requirements - Define requirements such as development standards, testing procedures, deployment strategies, and support mechanisms. Regulatory requirements - Define compliance-related criteria covering mandatory regulations, security, and privacy standards.\n\n1m) 3. Safety zones pre-mapped 4. Network connectivity confirmed Basic Flow: 1. System validates QR authenticity (0.5s) 2. Control Center assigns nearest available robot 3. Robot calculates optimal path using SLAM 4. Robot navigates to tourist (≤90s) 5. Automatic language detection activates 6. Personalized tour introduction begins Alternative Flows:  A1: Queue Overflow: If wait time"
+  },
+  "4.4": {
+    "title": "Detailed Life-cycle concepts of proposed system",
+    "guidelines": ""
+  },
+  "4.4.1": {
+    "title": "Operational concept",
+    "guidelines": "Provide a high-level system overview, focusing on operational aspects without delving into design specifics. Include information on policies, constraints, modes of operation, user roles, and the supporting environment."
+  },
+  "4.4.2": {
+    "title": "Operational scenarios",
+    "guidelines": "Present examples of how users, operators, and maintainers interact with the system in critical contexts. Each scenario should detail specific steps within supported business processes. Assign a unique name and number to each scenario and reference it in the business process descriptions in section 3.7.1."
+  },
+  "4.4.3": {
+    "title": "Acquisition concept",
+    "guidelines": "Describe the process for procuring the system, including selection criteria, supplier requirements, and cost considerations."
+  },
+  "4.4.4": {
+    "title": "Deployment concept",
+    "guidelines": "Describe the steps for installing and configuring the system, including any necessary training, integration with existing systems, and rollout strategy."
+  },
+  "4.4.5": {
+    "title": "Support concept",
+    "guidelines": "Describe how the system will be maintained, including troubleshooting procedures, software updates, user support, and documentation."
+  },
+  "4.4.6": {
+    "title": "Retirement concept",
+    "guidelines": "Describe the process for decommissioning the system, including data migration, removal, and disposal of hardware and software, and ensuring compliance with regulations."
+  },
+  "5": {
+    "title": "System Requirements Specification (SystemRS)",
+    "guidelines": ""
+  },
+  "5.1": {
+    "title": "SystemRS Overview",
+    "guidelines": "A SystemRS defines the system's overall requirements, including hardware, internal software, interfaces, functional and non-functional requirements ensuring it meets the stakeholder requirements. A SystemRS should be specified by the System Engineer who is responsible for breaking down, refining, and assigning stakeholder requirements (which are usually high- level) to the various components of the system (including software, hardware, manual operations, etc.) to ensure the integrity and consistency of the overall solution. This section shows a recommended structure of SystemRS.\n\nState whether this SystemRS is for the overall system or for a sub-system within the overall system. If the overall system consists of just a single humanoid robot and its software, then only have to create one SystemRS and one SoftwareRS, which are for the overall system.\n\nExample 1 For Single-System:  This SystemRS is for Restaurant Service Humanoid robot and its software. Or Example 2 For system with multiple sub-systems:  SystemRS_1: This SystemRS is for the overall system that consists of restaurant service humanoid robot Type 1 and Type 2.  SystemRS_2: This SystemRS is for restaurant service humanoid robot Type 1.  SystemRS_3: This SystemRS is for restaurant service humanoid robot Type 2. Note: For system with multiple sub-systems, if the SystemRS is for the overall system, you can ignore the specific requirements for humanoid robots from Section 5.5.2 to Section 5.5.17"
+  },
+  "5.2": {
+    "title": "System Purpose",
+    "guidelines": "Define the reason(s) for which the system is being developed or modified."
+  },
+  "5.3": {
+    "title": "System Scope",
+    "guidelines": "Define the scope of the humanoid robot. Consider its application or research fields, such as healthcare, education, and entertainment. Example of scope: Food Service Industry (Restaurant Service).\n\nGive a name to the humanoid to be produced.\n\nExplain what the humanoid will and will not do to satisfy stakeholder needs that have been reflected in the stakeholder requirements specified in Section 4.3"
+  },
+  "5.4": {
+    "title": "System Overview",
+    "guidelines": ""
+  },
+  "5.4.1": {
+    "title": "System context",
+    "guidelines": "Provide a high-level overview of the system, including its human components and how they interact. Use diagrams and descriptions to illustrate the system's context and define all key interfaces."
+  },
+  "5.4.2": {
+    "title": "System functions",
+    "guidelines": "Describe major system capabilities, conditions, and constraints."
+  },
+  "5.4.3": {
+    "title": "User characteristics",
+    "guidelines": "Identify each type of system user, operator, and maintainer by function, location, and device type. Please specify the number of individuals in each group, how they use the system, and their characteristics and capabilities."
+  },
+  "5.5": {
+    "title": "System requirements",
+    "guidelines": "If an existing humanoid is going to be used in this project without any modification, provide the information about the humanoid in Section 5.5.1 and skip Section 5.5.2 Physical Characteristics, and Section 5.5.3 Hardware Requirement. If an existing humanoid is going to be used in this project with planned hardware modifications (for customized development scenarios that require extended functionality), provide the information about the humanoid in Section 5.5.1 and provide possible cosmetic modifications or hardware extensions (e.g., adding new sensors, upgrading actuators, enhancing computational units) in Section 5.5.2 Physical Characteristics, and Section 5.5.3 Hardware Requirement. If the humanoid is going to be developed from scratch in this project, skip Section 5.5.1 and start with Section 5.5.2 Physical Characteristics."
+  },
+  "5.5.1": {
+    "title": "Existing Humanoid to be used in this project",
+    "guidelines": "Describe the specifications and capabilities of the existing humanoid robots (that have been built or purchased from other companies) that will be used in this project. This includes the processing power, memory, and any integrated systems. The above can be done by providing a link to the technical documentation of the existing humanoid that will be used in this project. For e.g. a link to the iCub technical documentation can be provided if this project is going to use the iCub humanoid. Similarly, a link to the Unitree G1 SDK Development Guide can be provided if this project is going to use the Unitree G1 humanoid. Alternatively, the profile picture of the humanoid robot going to be used in this project can be embedded in this document. Two examples of profile pictures are given in Figure 5.5.1.1. Robokind’s Zeno R25 robot (Paulo et al., 2016) and Figure 5.5.1.2 Unitree G1 (Unitree, 2025)."
+  },
+  "5.5.2": {
+    "title": "Physical Characteristics",
+    "guidelines": ""
+  },
+  "5.5.2.1": {
+    "title": "Physical requirements",
+    "guidelines": "Describe external, observable attributes of the humanoid robot such as size, weight, shape, material, and deformability, etc.\n\nMore applicable to soft robots that can change their shapes.\n\nAdd other physical requirements not listed above."
+  },
+  "5.5.2.2": {
+    "title": "Adaptability requirements",
+    "guidelines": "Define requirements for growth, expansion, capability, and contraction. If the robot is going to be purchased and some of its specification cannot support the requirements of this project, consideration needs to be given to resolving it at a lower level. For e.g., converting the voltage provided by the installation site to the voltage required by the robot."
+  },
+  "5.5.3": {
+    "title": "Hardware Requirement",
+    "guidelines": "Describe the hardware requirement for the humanoid robot’s head, body, arms, and mobile base. The common types of joints, sensors, actuators, and end effectors are given below.\n\nTypes of joints: The following are the common types of joints that could be used in robots (Lynch & Park, 2017): Figure 5.5.3.1. Typical robot joints (Lynch & Park, 2017)  Revolute joints - also called Hinge joints allowing rotational motion.  Prismatic Joints - allows translational (rectilinear) motion.  Helical joints - allows rotation and translation about a screw axis.  Cylindrical joints - allows independent translations and rotations about a single fixed joint axis.  Universal Joints - consists of a pair of revolute joints arranged so that their joint axes are orthogonal.  Spherical joints - also called a ball-and-socket joint, functions much like our shoulder joint.\n\nCommon types of actuators (Sendatch, 2024):  Electric Actuator (uses some form of electric energy to operate).  Hydraulic Actuator (uses a variety of liquids as a source of energy).  Pneumatic Actuator (operated by compressed air).\n\nTypes of sensors: The following are the common types of sensors that could be used in humanoid (Ficht & Behnke, 2021).  Inertial Measurement Units (IMU): Combine Accelerometers, Gyroscopes, Magnetometers (for orientation).  Position/Displacement: Potentiometers, Encoders (Optical, Magnetic), Linear Variable Differential Transformer (LVDT), Resolvers, Ultrasonic sensors.  Force/Torque: Strain Gauges, Load Cells, Piezoelectric Sensors, Torque Sensors.  Velocity: Tachometers (DC, Optical), Gyroscopes (measure angular velocity).  Acceleration: Accelerometers (Microelectromechanical systems (MEMS), Piezoelectric).  Proximity: Inductive, Capacitive, Photoelectric, Ultrasonic sensors.  Vision: Cameras (2D, 3D/Depth), LiDAR, Infrared Sensors.  Tactile: Pressure Sensors, Force-Sensitive Resistors (FSR), Tactile Arrays.  Environmental: Temperature (Thermocouples, Thermistors), Humidity, Pressure, Gas Sensors.  Skin: may incorporate force, temperature, proximity, and acceleration sensors.\n\nEnd effectors can be divided into (Liu, 2020):  Mechanical grippers: such as a rotary mechanical gripper, a mobile mechanical gripper, and an internal mechanical gripper.  Special tools: include a vacuum suction device, spray gun, arc welding torch, electromagnetic adsorption device, and spot-welding gun.  Universal hands: human hand structure with multi-finger articulation for complex manipulation."
+  },
+  "5.5.3.1": {
+    "title": "Head",
+    "guidelines": "Describe the hardware requirement for the humanoid robot’s head, such as material, sensors (e.g., cameras, microphones),  the type, number and location of joints, actuators, degrees of freedom, processing units, and specific design considerations.\n\nRefer to the common types of sensors above.\n\nRefer to the common types of joints above.\n\nRefer to the common types of actuators above.\n\nAdd other physical requirements not listed above."
+  },
+  "5.5.3.2": {
+    "title": "Body",
+    "guidelines": "Provide an overview of the structural components of the humanoid robot’s body, and internal system requirements, including upper and lower body materials, the type, number and location of joints, degrees of freedom, power systems, and support structures.\n\nRefer to the common types of sensors above.\n\nRefer to the common types of joints above.\n\nRefer to the common types of actuators above.\n\nAdd other physical requirements not listed above."
+  },
+  "5.5.3.3": {
+    "title": "Arms",
+    "guidelines": "Specify the hardware requirement for the humanoid robot’s arm, including hands, fingers, actuators, the type, number and location of joints, end effectors, grip capabilities, degrees of freedom, and specific motion capabilities.\n\nRefer to the common types of sensors above.\n\nRefer to the common types of joints above.\n\nRefer to the common types of actuators above.\n\nAdd other physical requirements not listed above.\n\nRefer to the common types of sensors above.\n\nRefer to the common types of joints above.\n\nRefer to the common types of actuators above.\n\nRefer to the common types of end effectors above.\n\nAdd other physical requirements not listed above."
+  },
+  "5.5.3.4": {
+    "title": "Mobile base",
+    "guidelines": "Describe the requirements for the humanoid robot's mobile base, including locomotion mechanisms (e.g., feet, wheels, tracks), the type, number and location of joints, degrees of freedom, and stability characteristics.\n\nRefer to the common types of sensors above.\n\nRefer to the common types of joints above.\n\nRefer to the common types of actuators above.\n\nAdd other physical requirements not listed above."
+  },
+  "5.5.4": {
+    "title": "Internal Software requirements",
+    "guidelines": "Describe the software required for the humanoid robot to run, including operating systems, middleware, and application software, and describe the necessary algorithms, control systems, and data processing requirements. For more software requirements, please refer to SoftwareRS Section 6.10."
+  },
+  "5.5.5": {
+    "title": "System Interface requirements",
+    "guidelines": ""
+  },
+  "5.5.5.1": {
+    "title": "External interface requirements",
+    "guidelines": "Specify the interfaces between the system and external entities:  Human Interfaces: Highlight the user interface elements, display types, language support, and input mechanisms (e.g., voice commands, gesture recognition).  System-to-System Interfaces: Define interfaces to other robotic systems or external control systems (e.g., server or cloud-based control).  External Devices: Specify the hardware interfaces (e.g., USB, Bluetooth, Wi-Fi) for peripheral devices. Detail the requirements for data exchange, communication protocols, and any special devices or standards needed for integration. Include constraints and interdependencies, such as fixed formats or specific communication protocols. Address bidirectional flows of information where applicable. Use graphic representations if needed to enhance clarity."
+  },
+  "5.5.5.2": {
+    "title": "Internal interface requirements",
+    "guidelines": "Specify the interfaces among internal system elements:  Hardware Interfaces: Specify interfaces among actuators, sensors, and processing units, including voltage levels, data buses, and connection types.  Software Interfaces: Identify inter-process communications or middleware layers (e.g., ROS) that coordinate internal software components. Detail the requirements for data exchange, communication protocols, and methods for internal coordination. Include constraints and interdependencies, such as fixed formats or internal standards. Address bidirectional flows of information where applicable. Use graphic representations if needed to enhance clarity."
+  },
+  "5.5.6": {
+    "title": "Functional requirements",
+    "guidelines": "Define functional requirements applicable to system operation. The following table can be used to capture functional requirements (FRs) and the mappings between FRs and the corresponding use cases. Some examples are given in the table. Table 5.5.6.1 An Example: Some Functional Requirements for a HTG Robot System FR_ID R/CC Functional Requirement Use Case Priority Verification Method Type of Task (Autonomous/m ulti-tasking/task scheduling and prioritization) FR_1.1 R The system shall autonomously navigate outdoor paths with ≤0.2m deviation from planned route UC_1 Critical SLAM accuracy testing (±5cm tolerance) Autonomous task (Guided Tour) Autonomy Level 4 (High) FR_1.2 R The system shall dynamically adjust tour pacing based on visitor dwell time detection (≥90s photo pauses) UC_1, UC_2 High Field timing measuremen ts Autonomous task (Guided Tour) Autonomy Level 4 (High) FR_2.1 R The system shall switch narration content within ≤500ms when engagement drops below 60% UC_2 High Latency benchmarki ng Autonomous task (Guided Tour) Autonomy Level 4 (High) FR_2.2 R The system shall project AR visuals with ≤1° alignment error to physical UC_2 Medium Laser alignment calibration Autonomous task (Visitor Assistance) Autonomy Level landmarks 3 (Conditional) FR_2.3 R The system shall analyze visitor engagement in real- time by simultaneously tracking gaze direction (to estimate attention focus) and voice pitch (to estimate excitement level) with an overall model accuracy of ≥85%. UC_2 High Validation against a labeled dataset of human- coded interactions Autonomous task (Guided Tour) Autonomy Level 4 (High) FR_3.1 R The system shall execute emergency stop within ≤0.5s of obstacle detection in 0.5m safety zone UC_3 Critical High-speed camera validation Autonomous task (Safety Enforcement) FR_3.2 R The system shall auto- activate storm mode within 1min of precipitation"
+  },
+  "5.5.6.1": {
+    "title": "Kinematic and mechanical requirements",
+    "guidelines": "Describe a humanoid robot's kinematic and mechanical properties, including each part of the robot’s degrees of freedom, range of motion, mechanical strength, durability, kinematic control and the dexterity of end effectors (hands) for the robot and the form/requirements for any grasping."
+  },
+  "5.5.6.2": {
+    "title": "Vision, Auditory and Tactile perception requirements",
+    "guidelines": "Specify the humanoid robot’s vision, auditory and tactic perception requirements.  Vision including camera type, sensor, resolution, field of view, and processing power, including the necessary algorithms for object recognition, depth perception, and environment mapping.  Auditory including microphone array, frequency response, and sound source localization, speech recognition, abnormal sound detection (e.g. identifying events such as glass breaking/falling).  Tactile for humanoids can detect contact-based information, such as force, position, slip, roughness, texture, and weight. These can be further used for diverse purposes, for example, adjusting the grasp position (Gao et al., 2022)."
+  },
+  "5.5.6.3": {
+    "title": "Behavioral and interaction requirements",
+    "guidelines": "Describe the humanoid robot's expected behaviors and interactions with the user and the environment, including social behaviors, task-specific interactions, and adaptive learning capabilities."
+  },
+  "5.5.6.4": {
+    "title": "Task requirements",
+    "guidelines": "Describe the task requirements for the humanoid robot, such as:  Autonomous Task Performance: The robot must perform specific tasks autonomously, such as fetching objects, cleaning surfaces, or delivering items within a predefined area.  Multi-tasking: The robot should handle multiple tasks simultaneously, such as talking to a user while navigating to another location.  Task Scheduling and Prioritization: The system must allow users to schedule tasks in advance and prioritize them based on urgency, with the robot reordering its tasks dynamically. In addition, need to indicate how much proximity there will be between people and the robot whilst tasks are being carried out. Such as handing object over to a person, there should be a safe zone around the robot whilst operating."
+  },
+  "5.5.6.5": {
+    "title": "Other Functional requirements",
+    "guidelines": "Describe other functional requirements for the humanoid robot."
+  },
+  "5.5.7": {
+    "title": "Usability requirements",
+    "guidelines": "Define usability and quality in use requirements and objectives for the humanoid robot that can include learnability, efficiency, memorability, errors, measurable effectiveness, satisfaction criteria, and avoidance of harm that could arise from use in specific contexts of use. Note: Additional guidance on usability requirements can be found in:  ISO/TR 25060:2023 (ISO/TR, 2023)  Humanoid Robotics: Guidelines for Usability Testing (Casiddu et al., 2021)"
+  },
+  "5.5.8": {
+    "title": "Performance requirements",
+    "guidelines": "Detail the performance standards that the humanoid robot must meet, such as speed, responsiveness, accuracy, and robustness. For example: Walking speed: The robot should be able to walk steadily at a speed of 0.5 m/s."
+  },
+  "5.5.9": {
+    "title": "Security requirements",
+    "guidelines": "Define the humanoid robot security requirements related to both the facility that houses the humanoid robot and the operational security requirements of the humanoid robot itself. For example: Specify the security and privacy requirements, including access limitations to the humanoid robot, such as the existence of log-on procedures, passwords and data protection and recovery methods."
+  },
+  "5.5.10": {
+    "title": "Safety requirements",
+    "guidelines": "Identify the safety measures and standards that humanoid robots must adhere to ensure safe operation, including physical safety features, the compliance of the robotic hardware, intended contact between robot and human (ISO, 2014), fail-safe mechanisms, emergency stop mechanisms, and compliance with relevant safety standards and regulations.\n\nFor example, avoiding sharp edges and have proper electrical insulation. NOTE: Additional guidance on safety requirements for different types of robots can be found in the respective standards:  Industrial robots - ISO 10218-1:2011 (ISO, 2011a) and ISO 10218- 2:2011 (ISO, 2011b).  Collaborative robots - ISO/TS 15066:2016 (ISO/TS, 2016).  Personal care robots - ISO 13482:2014 (ISO, 2014).  Medical robots - BS EN IEC 80601-2-78:2020 (BS/EN/IEC, 2020)."
+  },
+  "5.5.11": {
+    "title": "System operations",
+    "guidelines": ""
+  },
+  "5.5.11.1": {
+    "title": "Human system integration requirements",
+    "guidelines": "Reference relevant documents and specify any special requirements, such as constraints on function allocation, communication protocols, and interactions between personnel and equipment. Define requirements for areas, stations, or equipment requiring focused human engineering due to task sensitivity or criticality, where human error could have severe consequences."
+  },
+  "5.5.11.2": {
+    "title": "Maintainability requirements",
+    "guidelines": "Provides information on system maintenance and support programs, including maintenance schedules, troubleshooting and repair procedures, software updates, and contact information for technical support."
+  },
+  "5.5.11.3": {
+    "title": "Reliability requirements",
+    "guidelines": "Specify the factors required to establish the humanoid robot's reliability at the time of delivery. For example, how often does the robot experience critical failures? Recovery from failures, e.g. ability to stand back up again, recovery from unexpected forces applied."
+  },
+  "5.5.11.4": {
+    "title": "Other quality requirements (Availability, Compatibility, Portability)",
+    "guidelines": "Define how the system will implement other quality requirements such as availability, compatibility, and portability.  Availability - Specify the factors required to guarantee a defined availability level for the entire humanoid robot, such as checkpoint, recovery, and restart.  Compatibility - specifies factors required to ensure the entire humanoid robot has defined compatibility with hardware, software, and third-party systems, such as the specific versions of ROS that can interface with various compatible hardware components.  Portability - specifies factors required to ensure the entire humanoid robot has defined portability, such as modular hardware structure and adaptable software system."
+  },
+  "5.5.12": {
+    "title": "System modes and states",
+    "guidelines": "If the system can exist in various operational modes or states such as Standby, Autonomous, and Teleoperation define these and, as appropriate, use diagrams."
+  },
+  "5.5.13": {
+    "title": "Environmental requirements",
+    "guidelines": "The system must account for various environmental conditions, including:  Natural Environment: Factors like wind, rain, temperature, humidity, flora, fauna, mold, sand, salt spray, dust, radiation, chemicals, airborne contaminants, and immersion.  Induced Environment: External forces such as motion, shock, noise, electromagnetic interference, and thermal conditions.  Electromagnetic Signal Environment: The electromagnetic conditions affecting the system's operation.  Self-Induced Environment: Internally generated effects like motion, shock, noise, electromagnetic fields, and heat.  Threat Environment: Potential physical or digital risks.  Cooperative Environment: Interaction with other systems or devices.  Additionally, consider the legal/regulatory, political, economic, social, and business environments the system will operate in."
+  },
+  "5.5.14": {
+    "title": "Information Management requirements",
+    "guidelines": "Define the system's requirements for managing information that it receives, generates, or exports."
+  },
+  "5.5.15": {
+    "title": "Policy and regulation requirements",
+    "guidelines": "Derive requirements from organizational policies and business practices that will affect the operation or performance of the system. Derive requirements from relevant external regulations."
+  },
+  "5.5.16": {
+    "title": "System life cycle sustainment requirements",
+    "guidelines": "Outline quality activities, such as review and measurement collection and analysis, to help realize a quality system. Life cycle sustainment also includes provision of facilities needed to provide operational- and depot-level support, spares, sourcing and supply, provisioning, technical documentation and data, support- personnel training, initial cadre training and initial contractor-logistics support."
+  },
+  "5.5.17": {
+    "title": "Packaging, handling, shipping and transportation requirements",
+    "guidelines": "Define requirements imposed on the system to make certain that it can be packaged, handled, shipped, transported and stored within its intended operational context."
+  },
+  "5.6": {
+    "title": "Assumptions and dependencies",
+    "guidelines": "List any assumptions and dependencies applicable to the system requirements that should be considered in the allocation and derivation of other subsystems, higher or lower-level system requirements."
+  },
+  "6": {
+    "title": "Software Requirements Specification (SoftwareRS)",
+    "guidelines": ""
+  },
+  "6.1": {
+    "title": "SoftwareRS Overview",
+    "guidelines": "The Software Requirements Specification (SoftwareRS) details the specific interfaces, functional and non-functional requirements for the software that controls and manages the system. A SoftwareRS should be specified by the Software Engineer who is responsible for further refining and specifying the portions of the system requirements assigned to the software to provide precise inputs for software design, implementation, and testing. This section provides a recommended structure for the SoftwareRS and the structure was extracted from ISO/IEC/IEEE 29148:2018 (ISO/IEC/IEEE, 2018) without modification.\n\nState whether this SoftwareRS is for the software of the overall system or a subsystem within the overall system. If the overall system consists of just a single humanoid robot and its software, then only have to create one SystemRS and one SoftwareRS, which are for the overall system.\n\nExample 1 For Single-System:  This SoftwareRS applies to the management and control software of a restaurant service humanoid robot. Or Example 2 For system with multiple sub-systems:  SoftwareRS_1: This SoftwareRS applies to the management and control software of the overall system consisting of the restaurant service humanoid robots Type 1 and Type 2.  SoftwareRS_2: This SoftwareRS applies to the management and control software of the restaurant service humanoid robot Type 1.  SoftwareRS_3: This SoftwareRS applies to the management and control software of the restaurant service humanoid robot Type 2."
+  },
+  "6.2": {
+    "title": "Purpose of the Software Product",
+    "guidelines": "Delineate the purpose of the software to be specified."
+  },
+  "6.3": {
+    "title": "Scope of the Software Product",
+    "guidelines": "Describe the scope of the software under consideration by:  identifying the software product(s) to be produced by name.  explaining what the software product(s) will do.  describing the application of the software being specified, including relevant benefits, objectives, and goals.  being consistent with similar statements in system requirements specification, if they exist."
+  },
+  "6.4": {
+    "title": "Software Product Perspective",
+    "guidelines": "Define the software product’s relationship to other related products.  If the product is an element of a larger system, relate the requirements of that larger system to the functionality of the product covered by the SoftwareRS.  If the product is an element of a larger system, identify the interfaces between the product covered by the SoftwareRS and the larger system of which the product is an element. Consider a block diagram showing the major elements of the larger system, interconnections, and external interfaces.\n\nDescribe how the software operates within the following constraints:  system interfaces.  user interfaces.  hardware interfaces.  software interfaces.  communications interfaces.  memory.  operations.  site adaptation requirements.  interfaces with services."
+  },
+  "6.4.1": {
+    "title": "System interfaces",
+    "guidelines": "List each system interface and identify the functionality of the software to accomplish the system requirement and the interface description to match the system."
+  },
+  "6.4.2": {
+    "title": "User interfaces",
+    "guidelines": "Specify the logical characteristics of each interface between the software product and its users."
+  },
+  "6.4.3": {
+    "title": "Hardware interfaces",
+    "guidelines": "Specify the logical characteristics of each interface between the software product and the hardware elements of the system. This includes configuration characteristics (number of ports, instruction sets, etc.). It also covers such matters as what devices are to be supported, how they are to be supported, and protocols. For example, terminal support may specify full-screen support as opposed to line-by-line support."
+  },
+  "6.4.4": {
+    "title": "Software interfaces",
+    "guidelines": "Specify the use of other required software products (e.g., a data management system, an operating system or a mathematical package), and interfaces with other application systems (e.g., the linkage between an accounts receivable system and a general ledger system). For each required software product, specify:  name.  mnemonic.  specification number.  version number.  source. For each interface, specify:  discussion of the purpose of the interfacing software as related to this software product.  definition of the interface in terms of message content and format. It is not necessary to detail any well-documented interface, but a reference to the document defining the interface is required. Interface consistency: Although the software requirements of each robot are different, the SoftwareRS should ensure that the core interfaces (such as communication protocols and data formats) of various robots are consistent to simplify system integration and data exchange."
+  },
+  "6.4.5": {
+    "title": "Communications interfaces",
+    "guidelines": "Specify the various interfaces to communications such as local network protocols."
+  },
+  "6.4.6": {
+    "title": "Memory constraints",
+    "guidelines": "Specify any applicable characteristics and limits on primary and secondary memory."
+  },
+  "6.4.7": {
+    "title": "Operations",
+    "guidelines": "Specify the normal and special operations required by the user such as:  the various modes of operations in the user organization (e.g., user- initiated operations).  periods of interactive operations and periods of unattended operations.  data processing support functions.  backup and recovery operations."
+  },
+  "6.4.8": {
+    "title": "Site adaptation requirements",
+    "guidelines": "The site adaptation requirements include:  definition of the requirements for any data or initialization sequences that are specific to a given site, mission, or operational mode (e.g., grid values, safety limits, etc.).  specification of the site or mission-related features that should be modified to adapt the software to a particular installation."
+  },
+  "6.4.9": {
+    "title": "Interfaces with services",
+    "guidelines": "Specify interactions with services, e.g., Software as a Service (SaaS) or cloud services."
+  },
+  "6.5": {
+    "title": "Product functions (Summary)",
+    "guidelines": "Provide a summary of the major functions that the software will perform."
+  },
+  "6.6": {
+    "title": "User characteristics",
+    "guidelines": "Describe those general characteristics of the intended groups of users of the product including characteristics that may influence usability, such as educational level, experience, disabilities and technical expertise."
+  },
+  "6.7": {
+    "title": "Limitations",
+    "guidelines": "Provide a general description of any other items that will limit the options of potential suppliers, including:  regulatory requirements and policies.  hardware limitations (e.g., signal timing requirements).  interfaces to other applications.  parallel operation.  audit functions.  control functions.  higher-order language requirements.  signal handshake protocols (e.g., XON-XOFF, ACK-NACK).  quality requirements (e.g., reliability).  criticality of the application.  safety and security considerations.  physical/mental considerations.  limitations that are sourced from other systems, including real-time requirements from the controlled system through interfaces."
+  },
+  "6.8": {
+    "title": "Assumptions and dependencies",
+    "guidelines": "List each of the factors that affect the requirements stated in the SoftwareRS. These factors are not design constraints on the software but any changes to these factors can affect the requirements in the SoftwareRS. For example, an assumption may be that a specific operating system will be available on the hardware designated for the software product. If, in fact, the operating system is not available, the SoftwareRS would have to change accordingly."
+  },
+  "6.9": {
+    "title": "Apportioning of requirements",
+    "guidelines": "Apportion the software requirements to software elements. For requirements that will require implementation over multiple software elements, or when allocation to a software element is initially undefined, this should be so stated. A cross-reference table by function and software element should be used to summarize the apportionments. Identify requirements that may be delayed until future versions of the system (e.g., blocks and/or increments)."
+  },
+  "6.10": {
+    "title": "Software requirements",
+    "guidelines": "Specify the software system requirements to a level of detail sufficient for software design, development and verification of the software increment or release in process."
+  },
+  "6.10.1": {
+    "title": "External Interface",
+    "guidelines": "Define all inputs into and outputs from the software system. The description should complement the interface descriptions in Sections 6.4.1. to 6.4.5. and should not repeat information there. Each interface defined should include the following content:  name of item.  description of purpose.  source of input or destination of output.  valid range, accuracy and/or tolerance.  units of measure.  timing.  relationships to other inputs/outputs.  data formats.  command formats.  data items or information included in the input and output."
+  },
+  "6.10.2": {
+    "title": "Functions (Functional requirements related to management and control)",
+    "guidelines": "Define the fundamental actions that must take place in the software in accepting and processing the inputs and in processing and generating the outputs, including:  validity checks on the inputs.  exact sequence of operations.  responses to abnormal situations, including: 1) overflow. 2) communication facilities. 3) hardware faults and failures. 4) error handling and recovery.  effect of parameters.  relationship of outputs to inputs, including: 1) input/output sequences. 2) formulas for input-to-output conversion."
+  },
+  "6.10.3": {
+    "title": "Usability requirements",
+    "guidelines": "Define usability and quality in use requirements and objectives for the software system that can include measurable effectiveness, efficiency, satisfaction criteria, and avoidance of harm that could arise from use in specific contexts of use."
+  },
+  "6.10.4": {
+    "title": "Performance requirements",
+    "guidelines": "Specify both the static and the dynamic numerical requirements placed on the software or on human interaction with the software."
+  },
+  "6.10.5": {
+    "title": "Logical database requirements",
+    "guidelines": "Describe the database requirements for humanoid robots, including data storage, retrieval, security, and management requirements, as well as data backup and recovery considerations."
+  },
+  "6.10.6": {
+    "title": "Design constraints",
+    "guidelines": "Specify limitations or restrictions imposed by external standards, regulatory requirements, events, or project limitations on the humanoid robot design."
+  },
+  "6.10.7": {
+    "title": "Standards compliance",
+    "guidelines": "Specify the requirements derived from existing standards or regulations, including:  report format;  data naming;  accounting procedures; and  audit tracing. For example, this could specify the requirement for software to trace processing activity. Such traces are needed for some applications to meet minimum regulatory or financial standards. An audit trace requirement may, for example, state that all changes to a payroll database shall be recorded in a trace file with before and after values."
+  },
+  "6.10.8": {
+    "title": "Supporting information",
+    "guidelines": "Additional supporting information to be considered includes:  sample input/output formats, descriptions of cost analysis studies, or results of user surveys.  supporting or background information that can help the readers of the SoftwareRS.  a description of the problems to be solved by the software.  special packaging instructions for the code and the media to meet security, export, initial loading or other requirements."
+  }
+}

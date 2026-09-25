@@ -1,0 +1,5448 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { useParams, useNavigate } from 'react-router-dom';
+import { 
+  Info, Plus, Edit, Trash2, AlertTriangle, MessageSquare,
+  Folder, Building2, Cpu, Tag, Calendar, User, Users, 
+  FileText, CheckCircle2, Clock, Search, HelpCircle, 
+  BookOpen, Layers, ShieldCheck, Award, History, Stamp, Save, Check, RefreshCw, X,
+  Sliders, Type, FileDown, Printer, FileCode, Ban, RotateCcw, Pencil, Lock, Sparkles
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import BlockEditor from '../components/BlockEditor';
+import TraceabilityMatrix from '../components/TraceabilityMatrix';
+import { blockTemplates, isDefaultSection } from '../templateSchema';
+import { guidelinesDB } from '../utils/guidelines';
+import { supabase } from '../supabaseClient';
+import SignatureModal from '../components/SignatureModal';
+import TemplateHandbook, { TemplateHandbookModal } from '../components/TemplateHandbook';
+
+// ── Helpers and Predefined Constants ──────────────────────────────────────
+const PREDEFINED_ORDER = [
+  'Business Requirements Specification',
+  'Stakeholder Requirements Specification',
+  'System Requirements Specification',
+  'Software Requirements Specification'
+];
+
+const mapToBlockKey = (tab) => {
+  if (!tab) return '';
+  if (tab.includes('Business')) return 'BusinessRS';
+  if (tab.includes('Stakeholder')) return 'StakeholderRS';
+  if (tab.includes('System')) return 'SystemRS';
+  if (tab.includes('Software')) return 'SoftwareRS';
+  return tab;
+};
+
+const calculateVersionOptions = (currentVersion = 'v1.0') => {
+  const clean = (currentVersion || '1.0').trim().replace(/^[vV]/, '');
+  const parts = clean.split('.').map(p => parseInt(p, 10));
+  const major = !isNaN(parts[0]) ? parts[0] : 1;
+  const minor = parts.length > 1 && !isNaN(parts[1]) ? parts[1] : 0;
+  const patch = parts.length > 2 && !isNaN(parts[2]) ? parts[2] : null;
+
+  const majorVer = `v${major + 1}.0`;
+  const minorVer = `v${major}.${minor + 1}`;
+  const patchVer = patch !== null ? `v${major}.${minor}.${patch + 1}` : `v${major}.${minor}.1`;
+
+  return [
+    { type: 'Major', version: majorVer, label: `Major (${majorVer})` },
+    { type: 'Minor', version: minorVer, label: `Minor (${minorVer})` },
+    { type: 'Patch', version: patchVer, label: `Patch (${patchVer})` }
+  ];
+};
+
+const formatTabName = (tab) => {
+  if (!tab) return '';
+  if (tab.includes('Business')) return 'Business Requirements Specification';
+  if (tab.includes('Stakeholder')) return 'Stakeholder Requirements Specification';
+  if (tab.includes('System')) return 'System Requirements Specification';
+  if (tab.includes('Software')) return 'Software Requirements Specification';
+  return tab;
+};
+
+// Calculate sequential display numbers for active blocks in a tab.
+// Disabled sections do not consume active numbers; active sections shift accordingly.
+// E.g. If 3.2 is disabled, 3.3 becomes 3.2, 3.4 becomes 3.3, and 3.4.1 becomes 3.3.1.
+export function calculateDisplayNumbers(blocks) {
+  if (!Array.isArray(blocks) || blocks.length === 0) return [];
+
+  const displayMap = new Map();
+  const counterMap = new Map(); // parentPrefix -> count of active children
+
+  return blocks.map(block => {
+    const origParts = String(block.id || '').split('.');
+    const depth = origParts.length;
+
+    if (block.disabled) {
+      displayMap.set(block.id, block.id);
+      return {
+        ...block,
+        displayNumber: block.id,
+        origId: block.id
+      };
+    }
+
+    if (depth === 1) {
+      const counter = (counterMap.get('') || 0) + 1;
+      counterMap.set('', counter);
+      const computed = String(counter);
+      displayMap.set(block.id, computed);
+      return {
+        ...block,
+        displayNumber: computed,
+        origId: block.id
+      };
+    }
+
+    const origParentId = origParts.slice(0, -1).join('.');
+    const parentDisplay = displayMap.get(origParentId) || origParentId;
+    const counter = (counterMap.get(origParentId) || 0) + 1;
+    counterMap.set(origParentId, counter);
+
+    const computed = `${parentDisplay}.${counter}`;
+    displayMap.set(block.id, computed);
+
+    return {
+      ...block,
+      displayNumber: computed,
+      origId: block.id
+    };
+  });
+}
+
+// â”€â”€ Renumber sections after a deletion â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// After removing `deletedId` from `blocks`, walk through every entry whose
+// parent path matches and resequence the last segment numerically.
+function renumberBlocks(blocks, deletedId) {
+  const parts = deletedId.split('.');
+  const parentPrefix = parts.slice(0, -1).join('.');  // e.g. '4.1' for '4.1.2'
+  const depth = parts.length;                          // e.g. 3
+
+  const siblingPrefix = parentPrefix ? parentPrefix + '.' : '';
+  const deletedSiblingNum = parseInt(parts[parts.length - 1], 10);
+
+  // Map from old id â†’ new id for every affected sibling block
+  const idMap = new Map();
+
+  let counter = deletedSiblingNum;
+  blocks.forEach(b => {
+    const bParts = b.id.split('.');
+    if (bParts.length === depth) {
+      const bParent = bParts.slice(0, -1).join('.');
+      if (bParent === parentPrefix) {
+        const bNum = parseInt(bParts[bParts.length - 1], 10);
+        if (bNum >= deletedSiblingNum) {
+          idMap.set(b.id, siblingPrefix + counter);
+          counter++;
+        }
+      }
+    }
+  });
+
+  // Propagate renames to descendants of renamed siblings
+  const extraMap = new Map();
+  idMap.forEach((newParent, oldParent) => {
+    blocks.forEach(b => {
+      if (b.id.startsWith(oldParent + '.')) {
+        extraMap.set(b.id, newParent + b.id.slice(oldParent.length));
+      }
+    });
+  });
+
+  const fullMap = new Map([...idMap, ...extraMap]);
+  return blocks.map(b => fullMap.has(b.id) ? { ...b, id: fullMap.get(b.id) } : b);
+}
+
+
+// Check which requirements are dependent on this requirement being deleted
+function getDownstreamImpactedRequirements(reqId, projectBlocks) {
+  const allReqs = Object.values(projectBlocks || {})
+    .flat()
+    .flatMap(b => (b.requirements || []).map(r => ({
+      ...r,
+      _sectionId: b.id,
+      _sectionTitle: b.title
+    })))
+    .filter(r => r.reqId);
+
+  const impacted = [];
+  const queue = [reqId];
+  const visited = new Set();
+
+  while (queue.length > 0) {
+    const currentId = queue.shift();
+    if (visited.has(currentId)) continue;
+    visited.add(currentId);
+
+    // Find any requirements that link to the current one
+    const children = allReqs.filter(r => r.linkage === currentId);
+    children.forEach(child => {
+      if (!visited.has(child.reqId)) {
+        impacted.push(child);
+        queue.push(child.reqId);
+      }
+    });
+  }
+
+  return impacted;
+}
+
+const getCategory = (reqId) => {
+  if (!reqId) return null;
+  const upper = reqId.toUpperCase();
+  if (upper.startsWith('BR_') || upper.startsWith('BR')) return 'BR';
+  if (upper.startsWith('STR_') || upper.startsWith('STR') || upper.startsWith('UC_') || upper.startsWith('UC')) return 'STR';
+  if (upper.startsWith('SYR_') || upper.startsWith('SYR') || upper.startsWith('SYS_') || upper.startsWith('SYS') || upper.startsWith('FR_') || upper.startsWith('FR')) return 'SYR';
+  if (upper.startsWith('HR_') || upper.startsWith('HR')) return 'HR';
+  if (upper.startsWith('SWR_') || upper.startsWith('SWR') || upper.startsWith('SR_') || upper.startsWith('SR')) return 'SWR';
+  return 'OTHER';
+};
+
+const getCategoryName = (cat) => {
+  switch (cat) {
+    case 'BR': return 'Business Requirement';
+    case 'STR': return 'Stakeholder Requirement';
+    case 'SYR': return 'System Requirement';
+    case 'HR': return 'Hardware Requirement';
+    case 'SWR': return 'Software Requirement';
+    default: return 'Other';
+  }
+};
+
+export default function ProjectView() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [project, setProject] = useState(null);
+  const [loadingProject, setLoadingProject] = useState(true);
+  const [projectLoadError, setProjectLoadError] = useState(null);
+  const [activeTab, setActiveTab] = useState('Project Details');
+  const [activeSectionId, setActiveSectionId] = useState(null);
+  const [viewMode, setViewMode] = useState('editor'); // 'editor', 'preview-section', 'preview-all'
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null); // id pending deletion confirm
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [printingPdf, setPrintingPdf] = useState(false);
+  
+  // This holds the actual live blocks for the current tab.
+  const [tabBlocks, setTabBlocks] = useState([]);
+  const [projectBlocks, setProjectBlocks] = useState({});
+
+  // Dynamically renumbered blocks where disabled sections shift active numbers sequentially
+  const processedTabBlocks = useMemo(() => {
+    return calculateDisplayNumbers(tabBlocks);
+  }, [tabBlocks]);
+
+  // Glossary, Acronyms, and References states
+  const [glossaryList, setGlossaryList] = useState([]);
+  const [acronymsList, setAcronymsList] = useState([]);
+  const [complianceList, setComplianceList] = useState([]);
+  const [guidanceList, setGuidanceList] = useState([]);
+  const [activeGlossarySubTab, setActiveGlossarySubTab] = useState('compliance');
+  const [glossarySearchQuery, setGlossarySearchQuery] = useState('');
+
+  // Add Entry Modal state for 1.5, 1.6, 1.7
+  const [addEntryModal, setAddEntryModal] = useState({
+    open: false,
+    type: 'compliance', // 'compliance' | 'guidance' | 'term' | 'acronym'
+    key: '',
+    value: ''
+  });
+
+  // Modal and Elicitation States
+  const [glossaryModalData, setGlossaryModalData] = useState(null); // { text: '...', type: 'term'|'acronym'|'compliance'|'guidance' }
+  const [handbookModalSection, setHandbookModalSection] = useState(null); // 'about' | 'introduction' | 'appendixA' | 'appendixB' | null
+  const [handbookInitialSection, setHandbookInitialSection] = useState('about');
+
+  const handleOpenHandbook = (section = 'about') => {
+    setHandbookModalSection(section);
+  };
+
+
+  // Add Requirement Inline Row State
+  const [newReq, setNewReq] = useState({ sectionId: '', description: '', priority: 'Medium', vv: '', linkage: '' });
+  const [showAddReqRow, setShowAddReqRow] = useState(false);
+  // Editing requirement state: { sectionId, reqIndex } or null
+  const [editingReq, setEditingReq] = useState(null);
+  const [editReqData, setEditReqData] = useState({});
+  const [pendingDeleteReq, setPendingDeleteReq] = useState(null); // { sectionId, reqId }
+  const [impactedReqsList, setImpactedReqsList] = useState([]);
+  const [exportOptions, setExportOptions] = useState({
+    details: true,
+    glossary: true,
+    rtm: true,
+    BusinessRS: true,
+    StakeholderRS: true,
+    SystemRS: true,
+    SoftwareRS: true
+  });
+
+  // Export formatting states (Microsoft Word standard defaults)
+  const [exportMarginPreset, setExportMarginPreset] = useState('normal'); // 'normal' (1.0"), 'narrow' (0.5"), 'moderate', 'wide'
+  const [exportFontSize, setExportFontSize] = useState(11); // 10, 11, 12
+  const [exportFontFamily, setExportFontFamily] = useState('Calibri'); // 'Calibri', 'Times New Roman', 'Arial', 'Segoe UI', 'Georgia'
+  const [exportSignatureScale, setExportSignatureScale] = useState('large'); // 'normal', 'large', 'xlarge'
+  const [previewZoomImage, setPreviewZoomImage] = useState(null); // { url, title }
+
+  const isLeader = project?.role === 'Project Leader';
+
+  // Quick section search state for sidebar
+  const [sectionSearchQuery, setSectionSearchQuery] = useState('');
+
+  // Table 1.1 Document Identification Details States
+  const [docMeta, setDocMeta] = useState({
+    dateWritten: '',
+    dateReviewed: '',
+    docStatus: 'Draft',
+    sectionsChanged: ''
+  });
+  const [isDocMetaSaving, setIsDocMetaSaving] = useState(false);
+  const [docMetaSaveSuccess, setDocMetaSaveSuccess] = useState(false);
+  const [isReloadingSections, setIsReloadingSections] = useState(false);
+  const [sectionsReloadSuccess, setSectionsReloadSuccess] = useState(false);
+  const [isEditingSectionsChanged, setIsEditingSectionsChanged] = useState(false);
+
+  // Table 1.2 Document Revision History States
+  const [revisionHistory, setRevisionHistory] = useState([]);
+  const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
+  const [editingRevisionIndex, setEditingRevisionIndex] = useState(null);
+  const [revisionFormData, setRevisionFormData] = useState({
+    version: '',
+    description: '',
+    date: '',
+    approvedBy: '',
+    revisedBy: ''
+  });
+
+  const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
+  const [selectedApproverIndex, setSelectedApproverIndex] = useState(null);
+
+  // Section Disabling & Custom Section Title Editing States
+  const [disableModalData, setDisableModalData] = useState({ open: false, blockId: '', blockTitle: '' });
+  const [disableReason, setDisableReason] = useState('');
+  const [disabledSectionsMap, setDisabledSectionsMap] = useState({});
+  const [sectionStatusMap, setSectionStatusMap] = useState({});
+  const [editingSectionId, setEditingSectionId] = useState(null);
+  const [editingSectionTitle, setEditingSectionTitle] = useState('');
+
+  const parseApprovers = (approversStr) => {
+    if (!approversStr) return [];
+    try {
+      const parsed = JSON.parse(approversStr);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {
+      return (approversStr || '').split(', ').map((str, idx) => {
+        const match = str.match(/(.*?)\s*\((.*)\)/);
+        if (match) {
+          return {
+            id: idx,
+            name: match[1].trim(),
+            signature: match[2].trim(),
+            chop: null,
+            signedAt: null
+          };
+        }
+        return {
+          id: idx,
+          name: str.trim(),
+          signature: '',
+          chop: null,
+          signedAt: null
+        };
+      });
+    }
+    return [];
+  };
+
+  const handleSaveSignature = async (saveData) => {
+    const list = parseApprovers(project?.approvers);
+    if (selectedApproverIndex !== null && list[selectedApproverIndex]) {
+      const todayStr = new Date().toISOString().split('T')[0];
+      if (typeof saveData === 'object' && saveData !== null) {
+        if (saveData.signature) list[selectedApproverIndex].signature = saveData.signature;
+        if (saveData.chop) list[selectedApproverIndex].chop = saveData.chop;
+        list[selectedApproverIndex].signedAt = saveData.signedAt || todayStr;
+      } else {
+        list[selectedApproverIndex].signature = saveData;
+        list[selectedApproverIndex].signedAt = todayStr;
+      }
+      const updatedApproversStr = JSON.stringify(list);
+      
+      try {
+        const { error } = await supabase
+          .from('projects')
+          .update({ approvers: updatedApproversStr })
+          .eq('project_id', id);
+
+        if (error) throw error;
+
+        // Auto-update dateReviewed and docStatus if applicable
+        const allSigned = list.length > 0 && list.every(a => a.signature && a.signature !== 'Pending');
+        const updatedMeta = {
+          ...docMeta,
+          dateReviewed: todayStr,
+          docStatus: allSigned ? 'Final' : docMeta.docStatus
+        };
+        await saveDocMeta(updatedMeta);
+
+        setProject(prev => prev ? { ...prev, approvers: updatedApproversStr } : null);
+        alert("Document signed and stamped successfully!");
+      } catch (err) {
+        console.error("Error signing document:", err);
+        alert("Failed to save signature: " + err.message);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const loadProjectData = async () => {
+      try {
+        // 1. Fetch project details and members
+        const [
+          { data: projData, error: projError },
+          { data: membersData, error: membersError }
+        ] = await Promise.all([
+          supabase.from('projects').select('*').eq('project_id', id).single(),
+          supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', id)
+        ]);
+
+        if (projError) throw projError;
+        if (membersError) throw membersError;
+
+        // Query creator's profile if available
+        let creatorProfile = null;
+        if (projData.created_by) {
+          const { data: creatorData } = await supabase
+            .from('profiles')
+            .select('username, email')
+            .eq('id', projData.created_by)
+            .single();
+          creatorProfile = creatorData;
+        }
+
+        // Determine user role
+        const matchedMember = membersData?.find(m => m.user_id === user?.id);
+        const role = (projData.created_by === user?.id) ? 'Project Leader' : (matchedMember?.role === 'Leader' ? 'Project Leader' : 'Project Member');
+
+        const teamList = (membersData || []).map(m => ({
+          name: m.profiles?.username || m.profiles?.email?.split('@')[0] || 'Unknown',
+          email: m.profiles?.email || '',
+          role: m.role
+        }));
+
+        if (creatorProfile) {
+          const creatorEmail = creatorProfile.email;
+          const hasCreator = teamList.some(m => m.email.toLowerCase() === creatorEmail.toLowerCase());
+          if (!hasCreator) {
+            teamList.unshift({
+              name: creatorProfile.username || creatorEmail.split('@')[0] || 'Leader',
+              email: creatorEmail,
+              role: 'Leader'
+            });
+          }
+        }
+
+        const formattedProj = {
+          ...projData,
+          _id: projData.project_id,
+          name: projData.project_name,
+          humanoidName: projData.humanoid_name,
+          docVersion: projData.doc_version,
+          releaseDate: projData.release_date,
+          writtenBy: projData.written_by,
+          reviewedBy: projData.reviewed_by,
+          approvers: projData.approvers,
+          role: role,
+          selectedReqTypes: projData.active_req_types || [],
+          team: teamList
+        };
+
+        // 2. Fetch sections, requirements, and document setup
+        const [
+          { data: dbSections },
+          { data: dbReqs },
+          { data: dbSetup }
+        ] = await Promise.all([
+          supabase.from('document_sections').select('*').eq('project_id', id).order('section_id'),
+          supabase.from('requirements').select('*').eq('project_id', id),
+          supabase.from('document_setup').select('*').eq('project_id', id).order('created_at')
+        ]);
+
+        // Reconstruct projectBlocks
+        const rebuiltBlocks = {};
+        const reqsGrouped = {};
+
+        let allSections = dbSections ? [...dbSections] : [];
+        allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
+        const activeReqTypes = projData.active_req_types || [];
+        const requiredKeys = activeReqTypes.map(mapToBlockKey);
+
+        const sectionsToInsert = [];
+        const rawReqTabsLocal = projData.active_req_types || PREDEFINED_ORDER;
+        const reqTabsLocal = rawReqTabsLocal.map(formatTabName).sort((a, b) => PREDEFINED_ORDER.indexOf(a) - PREDEFINED_ORDER.indexOf(b));
+
+        requiredKeys.forEach(key => {
+          const tabName = formatTabName(key);
+          const indexInReqTabs = reqTabsLocal.indexOf(tabName);
+          if (indexInReqTabs === -1) return;
+          const targetPrefix = String(3 + indexInReqTabs);
+
+          const templateBlocks = blockTemplates[key] || [];
+          const originalPrefix = templateBlocks[0]?.id?.split('.')[0];
+
+          templateBlocks.forEach(b => {
+            let blockId = b.id;
+            if (originalPrefix && b.id.startsWith(originalPrefix)) {
+              blockId = targetPrefix + b.id.substring(originalPrefix.length);
+            }
+
+            // Check if this specific section ID already exists for this project in the DB
+            const exists = allSections.some(s => s.section_type === key && s.section_id === blockId);
+            if (!exists) {
+              sectionsToInsert.push({
+                project_id: id,
+                section_type: key,
+                section_id: blockId,
+                title: b.title,
+                content: b.content || ''
+              });
+            }
+          });
+        });
+
+        if (sectionsToInsert.length > 0) {
+          try {
+            const { data: insertedData, error: insertError } = await supabase
+              .from('document_sections')
+              .insert(sectionsToInsert)
+              .select();
+
+            if (insertError) {
+              console.error('Error auto-seeding missing sections:', insertError);
+            } else if (insertedData) {
+              allSections.push(...insertedData);
+              allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
+            }
+          } catch (seedErr) {
+            console.error('Failed to auto-seed sections:', seedErr);
+          }
+        }
+
+        const sectionIdMap = {};
+        allSections.forEach(s => {
+          sectionIdMap[s.doc_section] = s.section_id;
+        });
+        
+        (dbReqs || []).forEach(r => {
+          const hierarchicalSectionId = sectionIdMap[r.section_id];
+          if (hierarchicalSectionId) {
+            const path = `${r.section_type}:${hierarchicalSectionId}`;
+            if (!reqsGrouped[path]) reqsGrouped[path] = [];
+            reqsGrouped[path].push({
+              reqId: r.req_id,
+              description: r.description,
+              priority: r.priority,
+              vv: r.v_and_v || r.vv || '',
+              linkage: r.linkage
+            });
+          }
+        });
+
+        // Check disabled sections map from dbSetup
+        let loadedDisabledSections = {};
+        let loadedSectionStatus = {};
+        (dbSetup || []).forEach(item => {
+          if (item.entry_type === 'Guidance' && item.key === '__DISABLED_SECTIONS__') {
+            try {
+              loadedDisabledSections = JSON.parse(item.value) || {};
+            } catch (e) {}
+          }
+          if (item.entry_type === 'Guidance' && item.key === '__SECTION_STATUS__') {
+            try {
+              loadedSectionStatus = JSON.parse(item.value) || {};
+            } catch (e) {}
+          }
+        });
+        setDisabledSectionsMap(loadedDisabledSections);
+        setSectionStatusMap(loadedSectionStatus);
+
+        allSections.forEach(s => {
+          if (!rebuiltBlocks[s.section_type]) rebuiltBlocks[s.section_type] = [];
+          
+          const path = `${s.section_type}:${s.section_id}`;
+          const disInfo = loadedDisabledSections[path];
+          const statusInfo = loadedSectionStatus[path] || loadedSectionStatus[s.section_id];
+          rebuiltBlocks[s.section_type].push({
+            id: s.section_id,
+            title: s.title,
+            content: s.content || '',
+            requirements: reqsGrouped[path] || [],
+            disabled: !!disInfo?.disabled,
+            disabledBy: disInfo?.disabledBy || null,
+            disabledById: disInfo?.disabledById || null,
+            disabledReason: disInfo?.disabledReason || null,
+            disabledAt: disInfo?.disabledAt || null,
+            isDone: !!statusInfo?.isDone,
+            markedBy: statusInfo?.markedBy || null,
+            markedAt: statusInfo?.markedAt || null,
+            remark: statusInfo?.remark || ''
+          });
+        });
+
+        setProject(formattedProj);
+        setProjectBlocks(rebuiltBlocks);
+        
+        // Load setup lists
+        const glossaryList = [];
+        const acronymsList = [];
+        const complianceList = [];
+        const guidanceList = [];
+        const revHistoryList = [];
+        let loadedDocMeta = null;
+
+        (dbSetup || []).forEach(item => {
+          if (item.key && item.key.startsWith('__')) {
+            if (item.key === '__REVISION_HISTORY__') {
+              try {
+                const parsed = JSON.parse(item.value);
+                if (Array.isArray(parsed)) revHistoryList.push(...parsed);
+              } catch (e) {}
+            } else if (item.key === '__DOC_META__') {
+              try {
+                loadedDocMeta = JSON.parse(item.value);
+              } catch (e) {}
+            }
+            // All other internal keys (e.g. __SECTION_STATUS__, __DISABLED_SECTIONS__) are skipped
+            return;
+          }
+
+          if (item.entry_type === 'Glossary') {
+            glossaryList.push({ id: item.setup_id || item.id, term: item.key, definition: item.value });
+          } else if (item.entry_type === 'Acronym') {
+            acronymsList.push({ id: item.setup_id || item.id, acronym: item.key, definition: item.value });
+          } else if (item.entry_type === 'Compliance') {
+            complianceList.push({ id: item.setup_id || item.id, standardId: item.key, title: item.value });
+          } else if (item.entry_type === 'Guidance') {
+            guidanceList.push({ id: item.setup_id || item.id, guidanceId: item.key, title: item.value });
+          }
+        });
+
+        setGlossaryList(glossaryList);
+        setAcronymsList(acronymsList);
+        setComplianceList(complianceList);
+        setGuidanceList(guidanceList);
+
+        const defaultRevisions = [
+          {
+            version: 'v1.0',
+            description: 'Initial baseline requirements specification release.',
+            date: '2025/07/01',
+            approvedBy: 'Dr. Azlan, HTG Review Board',
+            revisedBy: 'Jack'
+          },
+          {
+            version: 'v1.7',
+            description: 'Converted Section 3.6.1 to structured table and added sequence diagrams to Section 3.8.2.',
+            date: '2026/09/06',
+            approvedBy: 'Dr. Sarah Jenkins',
+            revisedBy: 'Zhen Yu'
+          }
+        ];
+        setRevisionHistory(revHistoryList.length > 0 ? revHistoryList : defaultRevisions);
+
+        const parsedApps = parseApprovers(projData.approvers);
+        const anySigned = parsedApps.some(a => a.signature && a.signature !== 'Pending');
+        const allSigned = parsedApps.length > 0 && parsedApps.every(a => a.signature && a.signature !== 'Pending');
+        const latestSignDate = parsedApps.find(a => a.signedAt)?.signedAt || (anySigned ? (projData.release_date || new Date().toISOString().split('T')[0]) : '');
+
+        let initialSectionsChanged = loadedDocMeta?.sectionsChanged;
+        // If previous saved state had 40+ sections enumerated or initial release, normalize
+        if (initialSectionsChanged && initialSectionsChanged.split(',').length >= 40) {
+          initialSectionsChanged = 'All sections (Initial Release)';
+        }
+        if (!initialSectionsChanged) {
+          const changed = [];
+          Object.values(rebuiltBlocks || {}).flat().forEach(block => {
+            if (!block) return;
+            const hasReqs = block.requirements && block.requirements.length > 0;
+            const stripped = (block.content || '').replace(/<[^>]*>/g, '').trim();
+            const hasContent = stripped.length > 0 || (block.content && (block.content.includes('<img') || block.content.includes('<table') || block.content.includes('<figure')));
+            if (hasReqs || hasContent) {
+              changed.push(`Section ${block.id}`);
+            }
+          });
+          const unique = Array.from(new Set(changed)).sort((a, b) => {
+            const numA = a.replace('Section ', '');
+            const numB = b.replace('Section ', '');
+            return numA.localeCompare(numB, undefined, { numeric: true });
+          });
+          // For full template specifications (>= 40 populated blocks), standard is "All sections (Initial Release)"
+          if (unique.length >= 40) {
+            initialSectionsChanged = 'All sections (Initial Release)';
+          } else if (unique.length > 0) {
+            initialSectionsChanged = unique.join(', ');
+          } else {
+            initialSectionsChanged = 'None';
+          }
+        }
+
+        setDocMeta({
+          dateWritten: loadedDocMeta?.dateWritten || projData.release_date || (projData.created_at ? projData.created_at.split('T')[0] : '2025/07/01'),
+          dateReviewed: loadedDocMeta?.dateReviewed || latestSignDate || '',
+          docStatus: loadedDocMeta?.docStatus || (allSigned ? 'Final' : 'Draft'),
+          sectionsChanged: initialSectionsChanged
+        });
+
+      } catch (err) {
+        console.error('Error loading project details from database:', err);
+        setProjectLoadError(err.message || 'Failed to load project details from database.');
+      } finally {
+        setLoadingProject(false);
+      }
+    };
+
+    if (id && user) {
+      loadProjectData();
+    } else if (!user) {
+      setLoadingProject(false);
+    }
+  }, [id, user]);
+
+  const handleUpdateTabBlocks = async (newBlocks) => {
+    setTabBlocks(newBlocks);
+    const key = mapToBlockKey(activeTab);
+    const newProjectBlocks = { ...projectBlocks, [key]: newBlocks };
+    setProjectBlocks(newProjectBlocks);
+    autoDetectChangedSections(newProjectBlocks);
+
+    // Save to Supabase asynchronously
+    try {
+      // 1. Delete sections that are no longer in newBlocks (if some were deleted)
+      const currentIds = newBlocks.map(b => b.id);
+      if (currentIds.length === 0) {
+        await supabase
+          .from('document_sections')
+          .delete()
+          .eq('project_id', id)
+          .eq('section_type', key);
+      } else {
+        await supabase
+          .from('document_sections')
+          .delete()
+          .eq('project_id', id)
+          .eq('section_type', key)
+          .not('section_id', 'in', `(${currentIds.join(',')})`);
+      }
+
+      // 2. Save/Upsert current sections
+      const sectionsToUpsert = newBlocks.map(b => ({
+        project_id: id,
+        section_type: key,
+        section_id: b.id,
+        title: b.title,
+        content: b.content || ''
+      }));
+
+      const dbSectionsMap = {};
+      if (sectionsToUpsert.length > 0) {
+        const { data: upsertedSections, error: secError } = await supabase
+          .from('document_sections')
+          .upsert(sectionsToUpsert, { onConflict: 'project_id,section_type,section_id' })
+          .select('doc_section, section_id');
+        if (secError) throw secError;
+        
+        (upsertedSections || []).forEach(s => {
+          dbSectionsMap[s.section_id] = s.doc_section;
+        });
+      }
+
+      // 3. Save requirements: Delete all for this project and key, then insert current
+      const { error: deleteReqError } = await supabase
+        .from('requirements')
+        .delete()
+        .eq('project_id', id)
+        .eq('section_type', key);
+
+      if (deleteReqError) throw deleteReqError;
+
+      const reqsToInsert = newBlocks.flatMap(b => {
+        const sectionUuid = dbSectionsMap[b.id];
+        return (b.requirements || []).map(r => ({
+          project_id: id,
+          section_type: key,
+          section_id: sectionUuid,
+          req_id: r.reqId,
+          description: r.description,
+          priority: r.priority || 'Medium',
+          v_and_v: r.vv || '',
+          linkage: r.linkage || ''
+        }));
+      }).filter(r => r.section_id);
+
+      if (reqsToInsert.length > 0) {
+        const { error: reqError } = await supabase
+          .from('requirements')
+          .insert(reqsToInsert);
+        if (reqError) throw reqError;
+      }
+    } catch (err) {
+      console.error('Error persisting tab blocks to database:', err);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    try {
+      setExportingPdf(true);
+      const enrichedExportBlocks = {};
+      Object.keys(projectBlocks || {}).forEach(k => {
+        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
+          ...b,
+          id: b.displayNumber || b.id
+        }));
+      });
+
+      const response = await fetch('http://localhost:5000/api/exports/pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList,
+          acronymsList,
+          complianceList,
+          guidanceList,
+          revisionHistory,
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily,
+          signatureScale: exportSignatureScale
+        }),
+      });
+
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Failed to compile PDF document on server.');
+      }
+
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('PDF export error:', err);
+      alert('PDF Export Failed: ' + err.message);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportDocx = async () => {
+    try {
+      setExportingDocx(true);
+      const enrichedExportBlocks = {};
+      Object.keys(projectBlocks || {}).forEach(k => {
+        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
+          ...b,
+          id: b.displayNumber || b.id
+        }));
+      });
+
+      const response = await fetch('http://localhost:5000/api/exports/docx', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+          revisionHistory,
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily,
+          signatureScale: exportSignatureScale
+        }),
+      });
+
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Failed to compile DOCX document on server.');
+      }
+
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.docx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error(err);
+      alert('DOCX Export Failed: ' + err.message);
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  const handlePrintPdf = async () => {
+    try {
+      setPrintingPdf(true);
+      const enrichedExportBlocks = {};
+      Object.keys(projectBlocks || {}).forEach(k => {
+        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
+          ...b,
+          id: b.displayNumber || b.id
+        }));
+      });
+
+      const response = await fetch('http://localhost:5000/api/exports/pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+          revisionHistory,
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily,
+          signatureScale: exportSignatureScale
+        }),
+      });
+
+      if (!response.ok) {
+        const errJson = await response.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Failed to compile PDF for print preview.');
+      }
+
+      const blob = await response.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      
+      const printIframe = document.createElement('iframe');
+      printIframe.style.position = 'fixed';
+      printIframe.style.right = '0';
+      printIframe.style.bottom = '0';
+      printIframe.style.width = '0';
+      printIframe.style.height = '0';
+      printIframe.style.border = '0';
+      printIframe.src = blobUrl;
+      document.body.appendChild(printIframe);
+      printIframe.onload = () => {
+        try {
+          printIframe.contentWindow.focus();
+          printIframe.contentWindow.print();
+        } catch (e) {
+          window.open(blobUrl, '_blank');
+        }
+      };
+    } catch (err) {
+      console.error('Print error:', err);
+      window.print();
+    } finally {
+      setPrintingPdf(false);
+    }
+  };
+
+  // Extract figures and tables for front matter lists
+  const { extractedFigures, extractedTables } = useMemo(() => {
+    const figures = [];
+    const tables = [];
+
+    if (exportOptions.details) {
+      tables.push({ num: 'Table 1.1', title: 'Document Identification Details' });
+      tables.push({ num: 'Table 1.2', title: 'Document Revision History' });
+    }
+    if (exportOptions.glossary) {
+      if (complianceList?.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards' });
+      if (guidanceList?.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents' });
+      if (glossaryList?.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions' });
+      if (acronymsList?.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations' });
+    }
+    if (exportOptions.rtm) {
+      tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)' });
+    }
+
+    Object.keys(projectBlocks || {}).forEach(tabKey => {
+      const blocks = calculateDisplayNumbers(projectBlocks[tabKey] || []);
+      blocks.forEach(b => {
+        if (b.disabled) return; // Skip disabled sections from document lists
+        const activeSecNum = b.displayNumber || b.id;
+
+        if (b.content) {
+          const figureRegex = /<figure[^>]*>[\s\S]*?<figcaption[^>]*>([\s\S]*?)<\/figcaption>[\s\S]*?<\/figure>/gi;
+          let match;
+          let idx = 1;
+          while ((match = figureRegex.exec(b.content)) !== null) {
+            const capText = match[1].replace(/<[^>]*>/g, '').replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim();
+            figures.push({ num: `Figure ${activeSecNum}.${idx}`, title: capText || 'Diagram', section: b.title });
+            idx++;
+          }
+        }
+        if (b.requirements?.length > 0) {
+          tables.push({ num: `Table ${activeSecNum}.1`, title: `Requirements for ${b.title}`, section: b.title });
+        }
+
+        // Custom HTML tables inside b.content
+        if (b.content && b.content.includes('<table')) {
+          try {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(b.content, 'text/html');
+            const customTables = doc.querySelectorAll('table');
+            let tableIdx = (b.requirements?.length > 0 ? 2 : 1);
+            customTables.forEach(tbl => {
+              const capEl = tbl.querySelector('caption');
+              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+              if (!capText) {
+                const firstTh = tbl.querySelector('th');
+                capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
+              }
+              tables.push({ num: `Table ${activeSecNum}.${tableIdx}`, title: capText || 'Specification Table', section: b.title });
+              tableIdx++;
+            });
+          } catch (e) {
+            console.error('Error parsing custom tables for List of Tables:', e);
+          }
+        }
+      });
+    });
+
+    return { extractedFigures: figures, extractedTables: tables };
+  }, [projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, exportOptions]);
+
+  // Template Conformance & Completeness Audit
+  const templateAuditMetrics = useMemo(() => {
+    const selectedKeys = [];
+    if (exportOptions.BusinessRS) selectedKeys.push('BusinessRS');
+    if (exportOptions.StakeholderRS) selectedKeys.push('StakeholderRS');
+    if (exportOptions.SystemRS) selectedKeys.push('SystemRS');
+    if (exportOptions.SoftwareRS) selectedKeys.push('SoftwareRS');
+
+    const allAuditedBlocks = [];
+    selectedKeys.forEach(k => {
+      const blocks = projectBlocks[k] || [];
+      blocks.forEach(b => {
+        allAuditedBlocks.push({ ...b, moduleKey: k });
+      });
+    });
+
+    const totalCount = allAuditedBlocks.length;
+    const disabledList = allAuditedBlocks.filter(b => b.disabled);
+    
+    // Blank sections: active (non-disabled) sections with empty text content AND no requirements
+    const blankList = allAuditedBlocks.filter(b => {
+      if (b.disabled) return false;
+      const cleanContent = (b.content || '').replace(/<[^>]*>/g, '').trim();
+      const hasReqs = b.requirements && b.requirements.length > 0;
+      return !cleanContent && !hasReqs;
+    });
+
+    // Completed sections
+    const completedList = allAuditedBlocks.filter(b => {
+      if (b.disabled) return false;
+      const path = `${b.moduleKey}:${b.id}`;
+      return !!(sectionStatusMap[path]?.isDone || sectionStatusMap[b.id]?.isDone);
+    });
+
+    const activeCount = totalCount - disabledList.length;
+    const filledCount = activeCount - blankList.length;
+    const conformanceScore = totalCount > 0 ? Math.round((filledCount / totalCount) * 100) : 100;
+
+    return {
+      totalCount,
+      activeCount,
+      disabledList,
+      blankList,
+      completedList,
+      conformanceScore
+    };
+  }, [projectBlocks, exportOptions, sectionStatusMap]);
+
+
+  // ── Delete a section with confirmation & Creator-Only Permissions ───
+  const canDeleteSection = (block) => {
+    if (!block) return false;
+    // Default template sections CANNOT be deleted, only disabled
+    if (isDefaultSection(activeTab, block.id)) return false;
+    // Project leaders can delete any custom section
+    if (isLeader) return true;
+    // The author who added the section can delete it
+    if (user?.id && block.createdById && block.createdById === user.id) return true;
+    if (currentUserDisplayName && block.createdBy && currentUserDisplayName.toLowerCase() === block.createdBy.toLowerCase()) return true;
+    // Fallback for legacy custom sections where creator was not tracked
+    if (!block.createdById && !block.createdBy) return true;
+    return false;
+  };
+
+  const handleDeleteSection = (blockId) => {
+    if (isDefaultSection(activeTab, blockId)) {
+      alert('Default template sections cannot be deleted. You can disable this section instead.');
+      return;
+    }
+    const blockToDelete = tabBlocks.find(b => b.id === blockId);
+    if (blockToDelete && !canDeleteSection(blockToDelete)) {
+      alert('You do not have permission to delete this section. Only the author who added it or a Project Leader can delete it.');
+      return;
+    }
+    setConfirmDeleteId(blockId);
+  };
+
+  const confirmDelete = () => {
+    if (!confirmDeleteId) return;
+    if (isDefaultSection(activeTab, confirmDeleteId)) {
+      alert('Default template sections cannot be deleted.');
+      setConfirmDeleteId(null);
+      return;
+    }
+    const withoutDeleted = tabBlocks.filter(b => {
+      // Remove the section AND its children
+      return b.id !== confirmDeleteId && !b.id.startsWith(confirmDeleteId + '.');
+    });
+    const renumbered = renumberBlocks(withoutDeleted, confirmDeleteId);
+    handleUpdateTabBlocks(renumbered);
+    // Update activeSectionId if the active section was deleted
+    if (activeSectionId === confirmDeleteId || activeSectionId?.startsWith(confirmDeleteId + '.')) {
+      setActiveSectionId(renumbered.length > 0 ? renumbered[0].id : null);
+    } else {
+      // The active section may have been renumbered — find it by new id
+      const newActive = renumbered.find(b => {
+        return b.id === activeSectionId;
+      });
+      if (!newActive && renumbered.length > 0) {
+        setActiveSectionId(renumbered[0].id);
+      }
+    }
+    setConfirmDeleteId(null);
+  };
+
+  const cancelDelete = () => setConfirmDeleteId(null);
+
+  // ── Section Disabling & Renaming Handlers ───────────────────────────
+  const currentUserDisplayName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || project?.writtenBy || 'Team Member';
+
+  const canEnableSection = (block) => {
+    if (!block.disabled) return false;
+    if (isLeader) return true;
+    if (user?.id && block.disabledById && user.id === block.disabledById) return true;
+    if (currentUserDisplayName && block.disabledBy && currentUserDisplayName.toLowerCase() === block.disabledBy.toLowerCase()) return true;
+    return false;
+  };
+
+  const saveDisabledSections = async (newDisabledMap) => {
+    setDisabledSectionsMap(newDisabledMap);
+    try {
+      await supabase
+        .from('document_setup')
+        .delete()
+        .eq('project_id', id)
+        .eq('entry_type', 'Guidance')
+        .eq('key', '__DISABLED_SECTIONS__');
+      
+      await supabase.from('document_setup').insert([{
+        project_id: id,
+        entry_type: 'Guidance',
+        key: '__DISABLED_SECTIONS__',
+        value: JSON.stringify(newDisabledMap)
+      }]);
+    } catch (err) {
+      console.error('Error saving disabled sections map:', err);
+    }
+  };
+
+  const handleOpenDisableModal = (block) => {
+    setDisableModalData({ open: true, blockId: block.id, blockTitle: block.title });
+    setDisableReason('');
+  };
+
+  const handleConfirmDisable = async () => {
+    if (!disableReason.trim() || !disableModalData.blockId) return;
+    const blockId = disableModalData.blockId;
+    const key = mapToBlockKey(activeTab);
+    const path = `${key}:${blockId}`;
+    const newMap = {
+      ...disabledSectionsMap,
+      [path]: {
+        disabled: true,
+        disabledBy: currentUserDisplayName,
+        disabledById: user?.id || null,
+        disabledReason: disableReason.trim(),
+        disabledAt: new Date().toISOString()
+      }
+    };
+
+    const updated = tabBlocks.map(b => {
+      if (b.id === blockId || b.id.startsWith(blockId + '.')) {
+        return {
+          ...b,
+          disabled: true,
+          disabledBy: currentUserDisplayName,
+          disabledById: user?.id || null,
+          disabledReason: disableReason.trim(),
+          disabledAt: new Date().toISOString()
+        };
+      }
+      return b;
+    });
+
+    handleUpdateTabBlocks(updated);
+    await saveDisabledSections(newMap);
+
+    if (activeSectionId === blockId || activeSectionId?.startsWith(blockId + '.')) {
+      const nextActive = updated.find(b => !b.disabled);
+      setActiveSectionId(nextActive ? nextActive.id : null);
+    }
+
+    setDisableModalData({ open: false, blockId: '', blockTitle: '' });
+    setDisableReason('');
+  };
+
+  const handleEnableSection = async (blockId) => {
+    const key = mapToBlockKey(activeTab);
+    const path = `${key}:${blockId}`;
+    const newMap = { ...disabledSectionsMap };
+    delete newMap[path];
+
+    const updated = tabBlocks.map(b => {
+      if (b.id === blockId || b.id.startsWith(blockId + '.')) {
+        return {
+          ...b,
+          disabled: false,
+          disabledBy: null,
+          disabledById: null,
+          disabledReason: null,
+          disabledAt: null
+        };
+      }
+      return b;
+    });
+
+    handleUpdateTabBlocks(updated);
+    await saveDisabledSections(newMap);
+  };
+
+  const handleStartRenameSection = (block) => {
+    setEditingSectionId(block.id);
+    setEditingSectionTitle(block.title);
+  };
+
+  const handleSaveRenameSection = (blockId) => {
+    if (!editingSectionTitle.trim()) {
+      setEditingSectionId(null);
+      return;
+    }
+    const updated = tabBlocks.map(b => b.id === blockId ? { ...b, title: editingSectionTitle.trim() } : b);
+    handleUpdateTabBlocks(updated);
+    setEditingSectionId(null);
+  };
+
+  const saveSectionStatusMap = async (newStatusMap) => {
+    setSectionStatusMap(newStatusMap);
+    try {
+      await supabase
+        .from('document_setup')
+        .delete()
+        .eq('project_id', id)
+        .eq('entry_type', 'Guidance')
+        .eq('key', '__SECTION_STATUS__');
+      
+      await supabase.from('document_setup').insert([{
+        project_id: id,
+        entry_type: 'Guidance',
+        key: '__SECTION_STATUS__',
+        value: JSON.stringify(newStatusMap)
+      }]);
+    } catch (err) {
+      console.error('Error saving section status map:', err);
+    }
+  };
+
+  const handleToggleSectionStatus = async (sectionId, remark = '') => {
+    const key = mapToBlockKey(activeTab);
+    const path = `${key}:${sectionId}`;
+    const current = sectionStatusMap[path] || sectionStatusMap[sectionId] || {};
+    const newIsDone = !current.isDone;
+
+    const newStatusMap = {
+      ...sectionStatusMap,
+      [path]: {
+        isDone: newIsDone,
+        markedBy: currentUserDisplayName,
+        markedById: user?.id || null,
+        markedAt: new Date().toISOString(),
+        remark: remark || current.remark || ''
+      },
+      [sectionId]: {
+        isDone: newIsDone,
+        markedBy: currentUserDisplayName,
+        markedById: user?.id || null,
+        markedAt: new Date().toISOString(),
+        remark: remark || current.remark || ''
+      }
+    };
+
+    await saveSectionStatusMap(newStatusMap);
+  };
+
+  const getReqPrefix = (title) => {
+    if (!activeTab) return 'REQ';
+    if (activeTab.includes('Business')) return 'BR';
+    if (activeTab.includes('Stakeholder')) return 'UC';
+    if (activeTab.includes('Software')) return 'SR';
+    if (activeTab.includes('System')) {
+      if (title?.toLowerCase().includes('hardware')) return 'HR';
+      return 'FR';
+    }
+    return 'REQ';
+  };
+
+  // Glossary, Acronyms, and References Persistence and Handlers
+  const persistAllRequirements = async (allBlocks) => {
+    try {
+      // 1. Fetch all document sections for the project to get their UUIDs
+      const { data: dbSections, error: secError } = await supabase
+        .from('document_sections')
+        .select('doc_section, section_type, section_id')
+        .eq('project_id', id);
+      
+      if (secError) throw secError;
+
+      const sectionUuidMap = {};
+      (dbSections || []).forEach(s => {
+        sectionUuidMap[`${s.section_type}:${s.section_id}`] = s.doc_section;
+      });
+
+      // 2. Delete old requirements
+      const { error: deleteError } = await supabase.from('requirements').delete().eq('project_id', id);
+      if (deleteError) throw deleteError;
+      
+      const reqsToInsert = [];
+      Object.keys(allBlocks).forEach(key => {
+        const blocks = allBlocks[key] || [];
+        blocks.forEach(b => {
+          if (b.requirements && Array.isArray(b.requirements)) {
+            const sectionUuid = sectionUuidMap[`${key}:${b.id}`];
+            if (sectionUuid) {
+              b.requirements.forEach(r => {
+                reqsToInsert.push({
+                  project_id: id,
+                  section_type: key,
+                  section_id: sectionUuid,
+                  req_id: r.reqId,
+                  description: r.description,
+                  priority: r.priority || 'Medium',
+                  v_and_v: r.vv || '',
+                  linkage: r.linkage || ''
+                });
+              });
+            }
+          }
+        });
+      });
+
+      if (reqsToInsert.length > 0) {
+        const { error: insertError } = await supabase.from('requirements').insert(reqsToInsert);
+        if (insertError) throw insertError;
+      }
+    } catch (err) {
+      console.error('Error persisting requirements to db:', err);
+    }
+  };
+
+  // Glossary, Acronyms, and References Persistence and Handlers
+  const saveProjectLists = async (updatedGlossary, updatedAcronyms, updatedCompliance, updatedGuidance) => {
+    try {
+      const gList = updatedGlossary !== null ? updatedGlossary : glossaryList;
+      const aList = updatedAcronyms !== null ? updatedAcronyms : acronymsList;
+      const cList = updatedCompliance !== null ? updatedCompliance : complianceList;
+      const guidList = updatedGuidance !== null ? updatedGuidance : guidanceList;
+
+      // Delete old document_setup entries for this project (excluding special metadata keys)
+      await supabase.from('document_setup').delete().eq('project_id', id).in('entry_type', ['Glossary', 'Acronym', 'Compliance']);
+      await supabase.from('document_setup').delete().eq('project_id', id).eq('entry_type', 'Guidance').not('key', 'in', '("__REVISION_HISTORY__","__DOC_META__","__DISABLED_SECTIONS__","__SECTION_STATUS__")');
+
+      const itemsToInsert = [];
+
+      if (gList) {
+        gList.forEach(g => {
+          if (g.term && !g.term.startsWith('__')) {
+            itemsToInsert.push({
+              project_id: id,
+              entry_type: 'Glossary',
+              key: g.term,
+              value: g.definition
+            });
+          }
+        });
+      }
+
+      if (aList) {
+        aList.forEach(a => {
+          if (a.acronym && !a.acronym.startsWith('__')) {
+            itemsToInsert.push({
+              project_id: id,
+              entry_type: 'Acronym',
+              key: a.acronym,
+              value: a.definition
+            });
+          }
+        });
+      }
+
+      if (cList) {
+        cList.forEach(c => {
+          if (c.standardId && !c.standardId.startsWith('__')) {
+            itemsToInsert.push({
+              project_id: id,
+              entry_type: 'Compliance',
+              key: c.standardId,
+              value: c.title
+            });
+          }
+        });
+      }
+
+      if (guidList) {
+        guidList.forEach(g => {
+          if (g.guidanceId && !g.guidanceId.startsWith('__')) {
+            itemsToInsert.push({
+              project_id: id,
+              entry_type: 'Guidance',
+              key: g.guidanceId,
+              value: g.title
+            });
+          }
+        });
+      }
+
+      if (itemsToInsert.length > 0) {
+        await supabase.from('document_setup').insert(itemsToInsert);
+      }
+    } catch (err) {
+      console.error('Error saving project lists to database:', err);
+    }
+  };
+
+  // Document Identification Details Persistence
+  const saveDocMeta = async (newDocMeta = docMeta) => {
+    try {
+      setIsDocMetaSaving(true);
+      await supabase
+        .from('document_setup')
+        .delete()
+        .eq('project_id', id)
+        .eq('key', '__DOC_META__');
+
+      const { error } = await supabase
+        .from('document_setup')
+        .insert([{
+          project_id: id,
+          entry_type: 'Guidance',
+          key: '__DOC_META__',
+          value: JSON.stringify(newDocMeta)
+        }]);
+
+      if (error) throw error;
+      setDocMeta(newDocMeta);
+      setDocMetaSaveSuccess(true);
+      setTimeout(() => setDocMetaSaveSuccess(false), 3000);
+    } catch (err) {
+      console.error('Error saving document identification metadata:', err);
+      alert('Failed to save document details: ' + err.message);
+    } finally {
+      setIsDocMetaSaving(false);
+    }
+  };
+
+  // Revision History Persistence
+  const saveRevisionHistory = async (newList) => {
+    try {
+      await supabase
+        .from('document_setup')
+        .delete()
+        .eq('project_id', id)
+        .eq('key', '__REVISION_HISTORY__');
+
+      const { error } = await supabase
+        .from('document_setup')
+        .insert([{
+          project_id: id,
+          entry_type: 'Guidance',
+          key: '__REVISION_HISTORY__',
+          value: JSON.stringify(newList)
+        }]);
+
+      if (error) throw error;
+      setRevisionHistory(newList);
+    } catch (err) {
+      console.error('Error saving revision history:', err);
+      alert('Failed to save revision history: ' + err.message);
+    }
+  };
+
+  // Automatically initialize sectionsChanged ONLY if empty / not yet set
+  useEffect(() => {
+    if (!projectBlocks || Object.keys(projectBlocks).length === 0) return;
+    if (!docMeta.sectionsChanged || docMeta.sectionsChanged.trim() === '') {
+      const detected = autoDetectChangedSections(projectBlocks);
+      if (detected) {
+        setDocMeta(prev => ({ ...prev, sectionsChanged: detected }));
+      }
+    }
+  }, [projectBlocks]);
+
+  // Auto-detect sections changed adhering to IEEE/ISO standard
+  const autoDetectChangedSections = (customBlocks = null) => {
+    const blocksToScan = customBlocks || projectBlocks;
+    const changed = [];
+    Object.values(blocksToScan || {}).flat().forEach(block => {
+      if (!block) return;
+      const hasReqs = block.requirements && block.requirements.length > 0;
+      const strippedContent = (block.content || '').replace(/<[^>]*>/g, '').trim();
+      const hasContent = strippedContent.length > 0 || (block.content && (block.content.includes('<img') || block.content.includes('<table') || block.content.includes('<figure')));
+      if (hasReqs || hasContent) {
+        changed.push(`Section ${block.id}`);
+      }
+    });
+    const unique = Array.from(new Set(changed)).sort((a, b) => {
+      const numA = a.replace('Section ', '');
+      const numB = b.replace('Section ', '');
+      return numA.localeCompare(numB, undefined, { numeric: true });
+    });
+    // If >= 40 sections are populated, it is a complete specification baseline
+    let result = 'None';
+    if (unique.length >= 40) {
+      result = 'All sections (Initial Release)';
+    } else if (unique.length > 0) {
+      result = unique.join(', ');
+    }
+    setDocMeta(prev => ({ ...prev, sectionsChanged: result }));
+    return result;
+  };
+
+  const handleReloadSections = async () => {
+    setIsReloadingSections(true);
+    const detected = autoDetectChangedSections();
+    try {
+      setDocMeta(prev => ({ ...prev, sectionsChanged: detected }));
+      await saveDocMeta({ ...docMeta, sectionsChanged: detected });
+      setSectionsReloadSuccess(true);
+      setTimeout(() => setSectionsReloadSuccess(false), 2000);
+    } catch (e) {
+      console.error('Error auto-saving reloaded sections:', e);
+    } finally {
+      setIsReloadingSections(false);
+    }
+  };
+
+  const formatDateForInput = (d) => {
+    if (!d) return '';
+    const clean = String(d).trim().replace(/\//g, '-');
+    const parts = clean.split('-');
+    if (parts.length === 3) {
+      const y = parts[0];
+      const m = parts[1].padStart(2, '0');
+      const day = parts[2].padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+    return clean;
+  };
+
+  const parsedChangedSections = useMemo(() => {
+    if (!docMeta?.sectionsChanged || docMeta.sectionsChanged.trim() === '' || docMeta.sectionsChanged.trim().toLowerCase() === 'none') {
+      return [];
+    }
+    return docMeta.sectionsChanged
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+  }, [docMeta?.sectionsChanged]);
+
+  const handleRemoveSectionTag = (secToRemove) => {
+    const current = (docMeta.sectionsChanged || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const updated = current.filter(s => s !== secToRemove);
+    const newStr = updated.length > 0 ? updated.join(', ') : 'None';
+    setDocMeta(prev => ({ ...prev, sectionsChanged: newStr }));
+    saveDocMeta({ ...docMeta, sectionsChanged: newStr });
+  };
+
+  const currentLatestVersion = revisionHistory.length > 0
+    ? revisionHistory[revisionHistory.length - 1]?.version
+    : (project?.docVersion || 'v1.0');
+  const versionOptions = useMemo(() => calculateVersionOptions(currentLatestVersion), [currentLatestVersion]);
+
+  // Revision Modal Handlers
+  const handleOpenAddRevision = () => {
+    setEditingRevisionIndex(null);
+    const opts = calculateVersionOptions(currentLatestVersion);
+    const nextVersion = opts[1]?.version || 'v1.1';
+    const approverNames = parseApprovers(project?.approvers).map(a => a.name).join(', ') || 'Leadership';
+    const currentUser = user?.user_metadata?.username || user?.email?.split('@')[0] || project?.writtenBy || 'Author';
+
+    const defaultDesc = docMeta.sectionsChanged && docMeta.sectionsChanged !== 'None'
+      ? `Updated ${docMeta.sectionsChanged}`
+      : '';
+
+    setRevisionFormData({
+      version: nextVersion,
+      description: defaultDesc,
+      date: new Date().toISOString().split('T')[0].replace(/-/g, '/'),
+      approvedBy: approverNames,
+      revisedBy: currentUser
+    });
+    setIsRevisionModalOpen(true);
+  };
+
+  const handleOpenEditRevision = (index) => {
+    const rev = revisionHistory[index];
+    if (!rev) return;
+    setEditingRevisionIndex(index);
+    setRevisionFormData({
+      version: rev.version || '',
+      description: rev.description || '',
+      date: rev.date || '',
+      approvedBy: rev.approvedBy || '',
+      revisedBy: rev.revisedBy || ''
+    });
+    setIsRevisionModalOpen(true);
+  };
+
+  const handleSaveRevisionModal = async () => {
+    if (!revisionFormData.version.trim() || !revisionFormData.description.trim()) {
+      alert('Please fill in both Version and Description of Changes.');
+      return;
+    }
+    let updated;
+    if (editingRevisionIndex !== null) {
+      updated = [...revisionHistory];
+      updated[editingRevisionIndex] = { ...revisionFormData };
+    } else {
+      updated = [...revisionHistory, { ...revisionFormData }];
+    }
+    await saveRevisionHistory(updated);
+    
+    // Automatically keep Table 1.1 Version and Supabase project.doc_version linked to latest revision
+    const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
+    if (latestVer) {
+      try {
+        await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+        setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
+      } catch (err) {
+        console.error('Error syncing version to project:', err);
+      }
+    }
+    setIsRevisionModalOpen(false);
+  };
+
+  const handleDeleteRevision = async (index) => {
+    if (window.confirm(`Delete revision entry for ${revisionHistory[index]?.version}?`)) {
+      const updated = revisionHistory.filter((_, i) => i !== index);
+      await saveRevisionHistory(updated);
+      const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
+      try {
+        await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+        setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
+      } catch (err) {
+        console.error('Error syncing version to project on delete:', err);
+      }
+    }
+  };
+
+  const handleOpenAddEntryModal = (type) => {
+    setAddEntryModal({
+      open: true,
+      type,
+      key: '',
+      value: ''
+    });
+  };
+
+  const handleSaveAddEntryModal = () => {
+    const keyTrimmed = (addEntryModal.key || '').trim();
+    const valTrimmed = (addEntryModal.value || '').trim();
+
+    if (!keyTrimmed && !valTrimmed) {
+      alert('Please fill in at least one field to create an entry.');
+      return;
+    }
+
+    if (addEntryModal.type === 'compliance') {
+      const newEntry = { id: Date.now(), standardId: keyTrimmed, title: valTrimmed };
+      const updated = [newEntry, ...complianceList];
+      handleUpdateCompliance(updated);
+    } else if (addEntryModal.type === 'guidance') {
+      const newEntry = { id: Date.now(), guidanceId: keyTrimmed, title: valTrimmed };
+      const updated = [newEntry, ...guidanceList];
+      handleUpdateGuidance(updated);
+    } else if (addEntryModal.type === 'term') {
+      const newEntry = { id: Date.now(), term: keyTrimmed, definition: valTrimmed };
+      const updated = [newEntry, ...glossaryList];
+      handleUpdateGlossary(updated);
+    } else if (addEntryModal.type === 'acronym') {
+      const newEntry = { id: Date.now(), acronym: keyTrimmed, definition: valTrimmed };
+      const updated = [newEntry, ...acronymsList];
+      handleUpdateAcronyms(updated);
+    }
+
+    setAddEntryModal({ open: false, type: 'compliance', key: '', value: '' });
+  };
+
+  const handleUpdateGlossary = (newGlossary) => {
+    setGlossaryList(newGlossary);
+    saveProjectLists(newGlossary, null, null, null);
+  };
+  const addGlossaryRow = () => {
+    const newList = [...glossaryList, { id: Date.now(), term: "", definition: "" }];
+    handleUpdateGlossary(newList);
+  };
+  const updateGlossary = (id, field, value) => {
+    const newList = glossaryList.map(item => item.id === id ? { ...item, [field]: value } : item);
+    handleUpdateGlossary(newList);
+  };
+  const deleteGlossaryRow = (id) => {
+    const newList = glossaryList.filter(item => item.id !== id);
+    handleUpdateGlossary(newList);
+  };
+
+  const handleUpdateAcronyms = (newAcronyms) => {
+    setAcronymsList(newAcronyms);
+    saveProjectLists(null, newAcronyms, null, null);
+  };
+  const addAcronymRow = () => {
+    const newList = [...acronymsList, { id: Date.now(), acronym: "", definition: "" }];
+    handleUpdateAcronyms(newList);
+  };
+  const updateAcronym = (id, field, value) => {
+    const newList = acronymsList.map(item => item.id === id ? { ...item, [field]: value } : item);
+    handleUpdateAcronyms(newList);
+  };
+  const deleteAcronymRow = (id) => {
+    const newList = acronymsList.filter(item => item.id !== id);
+    handleUpdateAcronyms(newList);
+  };
+
+  const handleUpdateCompliance = (newCompliance) => {
+    setComplianceList(newCompliance);
+    saveProjectLists(null, null, newCompliance, null);
+  };
+  const addComplianceRow = () => {
+    const newList = [...complianceList, { id: Date.now(), standardId: "", title: "" }];
+    handleUpdateCompliance(newList);
+  };
+  const updateCompliance = (id, field, value) => {
+    const newList = complianceList.map(item => item.id === id ? { ...item, [field]: value } : item);
+    handleUpdateCompliance(newList);
+  };
+  const deleteComplianceRow = (id) => {
+    const newList = complianceList.filter(item => item.id !== id);
+    handleUpdateCompliance(newList);
+  };
+
+  const handleUpdateGuidance = (newGuidance) => {
+    setGuidanceList(newGuidance);
+    saveProjectLists(null, null, null, newGuidance);
+  };
+  const addGuidanceRow = () => {
+    const newList = [...guidanceList, { id: Date.now(), guidanceId: "", title: "" }];
+    handleUpdateGuidance(newList);
+  };
+  const updateGuidance = (id, field, value) => {
+    const newList = guidanceList.map(item => item.id === id ? { ...item, [field]: value } : item);
+    handleUpdateGuidance(newList);
+  };
+  const deleteGuidanceRow = (id) => {
+    const newList = guidanceList.filter(item => item.id !== id);
+    handleUpdateGuidance(newList);
+  };
+
+  // Add Requirement
+  const handleInlineAddRequirement = () => {
+    if (!newReq.sectionId) { alert('Please select a section.'); return; }
+    const blocksCopy = [...tabBlocks];
+    const idx = blocksCopy.findIndex(b => b.id === newReq.sectionId);
+    if (idx === -1) return;
+    const block = blocksCopy[idx];
+    const prefix = getReqPrefix(block.title);
+    
+    // Find max sequence number for this prefix in this tab
+    const allReqsInTab = blocksCopy.flatMap(b => b.requirements || []);
+    const maxNum = allReqsInTab.reduce((max, r) => {
+      if (r.reqId && r.reqId.startsWith(prefix + '_')) {
+        const num = parseInt(r.reqId.split('_')[1], 10);
+        if (!isNaN(num) && num > max) return num;
+      }
+      return max;
+    }, 0);
+
+    const newReqId = `${prefix}_${maxNum + 1}`;
+    blocksCopy[idx] = { ...block, requirements: [...(block.requirements || []), { reqId: newReqId, description: newReq.description, priority: newReq.priority, vv: newReq.vv, linkage: newReq.linkage }] };
+    handleUpdateTabBlocks(blocksCopy);
+    setNewReq({ sectionId: '', description: '', priority: 'Medium', vv: '', linkage: '' });
+    setShowAddReqRow(false);
+  };
+
+  // Delete requirement and check for impact
+  const handleInlineDeleteRequirement = (e, sectionId, reqIdToDelete) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    
+    // Calculate impacted requirements
+    const impacted = getDownstreamImpactedRequirements(reqIdToDelete, projectBlocks);
+    if (impacted.length > 0) {
+      // Intercept and open warning modal
+      setPendingDeleteReq({ sectionId, reqId: reqIdToDelete });
+      setImpactedReqsList(impacted);
+      return;
+    }
+    
+    // Otherwise delete immediately
+    executeDeleteRequirement(sectionId, reqIdToDelete);
+  };
+
+  const executeDeleteRequirement = (sectionId, reqIdToDelete) => {
+    const prefix = reqIdToDelete.split('_')[0];
+    const updatedProjectBlocks = JSON.parse(JSON.stringify(projectBlocks));
+    const activeTabKey = mapToBlockKey(activeTab);
+    
+    if (updatedProjectBlocks[activeTabKey]) {
+      updatedProjectBlocks[activeTabKey] = updatedProjectBlocks[activeTabKey].map(b => {
+        if (b.id === sectionId) {
+          return {
+            ...b,
+            requirements: (b.requirements || []).filter(r => r.reqId !== reqIdToDelete)
+          };
+        }
+        return b;
+      });
+    }
+
+    const idMap = {};
+    let counter = 1;
+    
+    if (updatedProjectBlocks[activeTabKey]) {
+      updatedProjectBlocks[activeTabKey] = updatedProjectBlocks[activeTabKey].map(b => {
+        return {
+          ...b,
+          requirements: (b.requirements || []).map(r => {
+            if (r.reqId && r.reqId.startsWith(prefix + '_')) {
+              const newId = `${prefix}_${counter++}`;
+              if (r.reqId !== newId) {
+                idMap[r.reqId] = newId;
+              }
+              return { ...r, reqId: newId };
+            }
+            return r;
+          })
+        };
+      });
+    }
+
+    Object.keys(updatedProjectBlocks).forEach(key => {
+      updatedProjectBlocks[key] = updatedProjectBlocks[key].map(b => {
+        return {
+          ...b,
+          requirements: (b.requirements || []).map(r => {
+            if (r.linkage && idMap[r.linkage]) {
+              return { ...r, linkage: idMap[r.linkage] };
+            }
+            if (r.linkage === reqIdToDelete) {
+              return { ...r, linkage: '' };
+            }
+            return r;
+          })
+        };
+      });
+    });
+
+    setProjectBlocks(updatedProjectBlocks);
+    setTabBlocks(updatedProjectBlocks[activeTabKey]);
+
+    if (project) {
+      persistAllRequirements(updatedProjectBlocks);
+    }
+
+    setPendingDeleteReq(null);
+    setImpactedReqsList([]);
+  };
+
+  // Update a requirement field
+  const handleUpdateRequirement = (sectionId, reqIndex, field, value) => {
+    const blocksCopy = tabBlocks.map(b => {
+      if (b.id === sectionId) {
+        const reqs = [...(b.requirements || [])];
+        reqs[reqIndex] = { ...reqs[reqIndex], [field]: value };
+        return { ...b, requirements: reqs };
+      }
+      return b;
+    });
+    handleUpdateTabBlocks(blocksCopy);
+  };
+
+  // Update a requirement's linkage and V&V directly from RTM Matrix view
+  const handleUpdateRequirementLinkage = async (reqId, newLinkage, newVv) => {
+    try {
+      const updatedProjectBlocks = JSON.parse(JSON.stringify(projectBlocks));
+      let found = false;
+
+      Object.keys(updatedProjectBlocks).forEach(key => {
+        (updatedProjectBlocks[key] || []).forEach(block => {
+          (block.requirements || []).forEach(req => {
+            if (req.reqId === reqId) {
+              req.linkage = newLinkage;
+              if (newVv !== undefined) req.vv = newVv;
+              found = true;
+            }
+          });
+        });
+      });
+
+      if (found) {
+        setProjectBlocks(updatedProjectBlocks);
+        const activeTabKey = mapToBlockKey(activeTab);
+        if (updatedProjectBlocks[activeTabKey]) {
+          setTabBlocks(updatedProjectBlocks[activeTabKey]);
+        }
+        await persistAllRequirements(updatedProjectBlocks);
+      }
+    } catch (err) {
+      console.error('Error updating requirement linkage:', err);
+      alert('Failed to update linkage: ' + err.message);
+    }
+  };
+
+  // Re-fetch / re-sync full HTG matrix from backend / DB
+  const handleSeedHtgMatrix = async () => {
+    try {
+      const [
+        { data: dbSections },
+        { data: dbReqs }
+      ] = await Promise.all([
+        supabase.from('document_sections').select('*').eq('project_id', id).order('section_id'),
+        supabase.from('requirements').select('*').eq('project_id', id)
+      ]);
+
+      const sectionIdMap = {};
+      (dbSections || []).forEach(s => {
+        sectionIdMap[s.doc_section] = s.section_id;
+      });
+
+      const reqsGrouped = {};
+      (dbReqs || []).forEach(r => {
+        const hierarchicalSectionId = sectionIdMap[r.section_id];
+        if (hierarchicalSectionId) {
+          const path = `${r.section_type}:${hierarchicalSectionId}`;
+          if (!reqsGrouped[path]) reqsGrouped[path] = [];
+          reqsGrouped[path].push({
+            reqId: r.req_id,
+            description: r.description,
+            priority: r.priority,
+            vv: r.v_and_v || r.vv || '',
+            linkage: r.linkage
+          });
+        }
+      });
+
+      const rebuiltBlocks = {};
+      (dbSections || []).forEach(s => {
+        if (!rebuiltBlocks[s.section_type]) rebuiltBlocks[s.section_type] = [];
+        const path = `${s.section_type}:${s.section_id}`;
+        rebuiltBlocks[s.section_type].push({
+          id: s.section_id,
+          title: s.title,
+          content: s.content || '',
+          requirements: reqsGrouped[path] || []
+        });
+      });
+
+      setProjectBlocks(rebuiltBlocks);
+      const activeTabKey = mapToBlockKey(activeTab);
+      if (rebuiltBlocks[activeTabKey]) {
+        setTabBlocks(rebuiltBlocks[activeTabKey]);
+      }
+      alert('Requirement Traceability Matrix successfully synchronized with project requirements!');
+    } catch (err) {
+      console.error('Error syncing matrix:', err);
+      alert('Failed to sync matrix: ' + err.message);
+    }
+  };
+
+  const rawReqTabs = project?.selectedReqTypes || PREDEFINED_ORDER;
+  const reqTabs = rawReqTabs.map(formatTabName).sort((a, b) => PREDEFINED_ORDER.indexOf(a) - PREDEFINED_ORDER.indexOf(b));
+
+  useEffect(() => {
+    if (!project || Object.keys(projectBlocks).length === 0) return;
+    const key = mapToBlockKey(activeTab);
+    const blocks = projectBlocks[key] || [];
+    setTabBlocks(blocks);
+    
+    // Auto-select first section only if activeSectionId is not in the blocks and not all-requirements
+    if (activeSectionId !== 'all-requirements') {
+      if (blocks.length > 0 && !blocks.find(b => b.id === activeSectionId)) {
+        setActiveSectionId(blocks[0].id);
+      } else if (blocks.length === 0) {
+        setActiveSectionId(null);
+      }
+    }
+  }, [activeTab, project, projectBlocks]);
+
+  const tabs = [
+    { id: 'Project Details', label: 'Details' },
+    { id: 'Reference', label: 'Reference' },
+    { id: 'Terms & Definitions', label: 'Terms & Definitions' },
+    { id: 'Acronyms & Abbreviations', label: 'Acronyms & Abbreviations' },
+    { id: 'RTM Matrix', label: 'RTM Matrix' },
+    ...reqTabs.map(t => {
+      let shortLabel = t;
+      if (t.includes('Business')) shortLabel = 'BusinessRS';
+      else if (t.includes('Stakeholder')) shortLabel = 'StakeholderRS';
+      else if (t.includes('System')) shortLabel = 'SystemRS';
+      else if (t.includes('Software')) shortLabel = 'SoftwareRS';
+      return { id: t, label: shortLabel };
+    }),
+    { id: 'Generate Document', label: 'Export' }
+  ];
+
+  if (loadingProject) {
+    return (
+      <div className="min-h-[500px] flex flex-col items-center justify-center space-y-4">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        <p className="text-sm font-semibold text-slate-600">Loading project workspace...</p>
+      </div>
+    );
+  }
+
+  if (projectLoadError || !project) {
+    return (
+      <div className="max-w-2xl mx-auto my-12 bg-white border border-slate-200 rounded-2xl p-8 shadow-sm text-center space-y-4">
+        <div className="w-12 h-12 bg-red-50 text-red-600 rounded-full flex items-center justify-center mx-auto text-xl font-bold">!</div>
+        <h3 className="text-xl font-bold text-slate-800">Unable to Load Project Workspace</h3>
+        <p className="text-sm text-slate-600 leading-relaxed">
+          {projectLoadError || 'The requested project could not be found or you may not have permission to view it.'}
+        </p>
+        <div className="pt-2">
+          <button 
+            onClick={() => navigate('/')} 
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer"
+          >
+            &larr; Return to Dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="space-y-6 animate-fade-in-up workspace-screen-container no-print print:hidden">
+      {/* Top Header & Back Button */}
+      <div className="flex items-center justify-between w-full">
+        <div className="flex items-center space-x-4">
+          <button onClick={() => navigate('/')} className="p-2 bg-white dark:bg-slate-900 text-gray-600 dark:text-slate-300 rounded-lg shadow-sm border border-gray-200 dark:border-slate-800 hover:bg-gray-50 dark:hover:bg-slate-800 transition flex items-center justify-center font-medium text-sm cursor-pointer">
+            <span className="mr-1">&larr;</span> Back to Dashboard
+          </button>
+          <h2 className="text-2xl font-semibold text-gray-900 dark:text-white tracking-tight">{project?.name || 'Project Workspace'}</h2>
+        </div>
+
+        <div className="flex items-center space-x-3">
+          <button
+            onClick={() => handleOpenHandbook('about')}
+            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-800 hover:border-blue-300 rounded-xl text-xs font-bold transition shadow-2xs hover:shadow-xs cursor-pointer"
+            title="Open Humanoid-ReqSpec-Template Handbook (About, Introduction, Appendix A, Appendix B)"
+          >
+            <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>Template Handbook</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Top Tabs Container */}
+      <div className="bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 flex items-center justify-start gap-1.5 p-2 overflow-x-auto hide-scrollbar transition-colors">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            id={`tab-btn-${tab.label.replace(/\s+/g, '-').toLowerCase()}`}
+            onClick={() => setActiveTab(tab.id)}
+            className={`
+              whitespace-nowrap px-5 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 cursor-pointer
+              ${activeTab === tab.id 
+                ? 'bg-blue-600 text-white shadow-sm shadow-blue-100 dark:shadow-none' 
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-slate-800'
+              }
+            `}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Main Workspace Layout */}
+      <div className={`flex gap-6 ${['Project Details', 'Reference', 'Terms & Definitions', 'Acronyms & Abbreviations', 'Glossary & References', 'Generate Document'].includes(activeTab) ? 'h-auto min-h-[600px]' : 'h-[750px]'}`}>
+        
+        {activeTab === 'Project Details' && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
+            {/* Header Section */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  Project Specifications
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Review core configuration, version control, and stakeholders.</p>
+              </div>
+              {project?.role === 'Project Leader' && (
+                <button 
+                  onClick={() => navigate(`/edit-project/${id || 1}`)} 
+                  className="flex items-center px-4 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 border border-indigo-100/50 dark:border-indigo-800/60 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                >
+                  <Edit className="w-3.5 h-3.5 mr-1.5" /> Edit Project Details
+                </button>
+              )}
+            </div>
+
+            {/* Layout Grid */}
+            {/* Main Project & Document Setup (2 Columns) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              
+              {/* Left Column: General & System Specs */}
+              <div className="space-y-6">
+                
+                {/* General Information Card */}
+                <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <Folder className="w-4.5 h-4.5 text-indigo-500 dark:text-indigo-400" />
+                    <span>General Project Information</span>
+                  </div>
+                  
+                  <div className="space-y-3.5">
+                    {[
+                      { label: 'Project Name', value: project?.name || '-', icon: Folder },
+                      { label: 'Keywords', value: project?.keywords || '-', icon: Tag },
+                    ].map((item, idx) => {
+                      const Icon = item.icon;
+                      return (
+                        <div key={idx} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex items-start gap-3.5 shadow-2xs transition hover:border-slate-300 dark:hover:border-slate-600">
+                          <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-lg flex items-center justify-center">
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-0.5">{item.label}</div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">{item.value}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Description block */}
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex items-start gap-3.5 shadow-2xs transition hover:border-slate-300 dark:hover:border-slate-600">
+                      <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-lg flex items-center justify-center">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-0.5">Description / Remark</div>
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-pre-line leading-relaxed">{project?.description || '-'}</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* System Specifications Card */}
+                <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <Cpu className="w-4.5 h-4.5 text-indigo-500 dark:text-indigo-400" />
+                    <span>System Specifications</span>
+                  </div>
+                  <div className="space-y-3.5">
+                    {[
+                      { label: 'Acquirer / Purchaser of System', value: project?.acquirer || '-', icon: Building2 },
+                      { label: 'Name of Humanoid Robot Model', value: project?.humanoidName || '-', icon: Cpu },
+                    ].map((item, idx) => {
+                      const Icon = item.icon;
+                      return (
+                        <div key={idx} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 flex items-start gap-3.5 shadow-2xs transition hover:border-slate-300 dark:hover:border-slate-600">
+                          <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-lg flex items-center justify-center">
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-0.5">{item.label}</div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">{item.value}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Right Column: Document Identification Details Card (Table 1.1) */}
+              <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <Layers className="w-4.5 h-4.5 text-indigo-500 dark:text-indigo-400" />
+                    <span>Table 1.1: Document Identification Details</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => saveDocMeta()}
+                    disabled={isDocMetaSaving}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  >
+                    {docMetaSaveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Save className="w-3.5 h-3.5" />}
+                    {docMetaSaveSuccess ? 'Saved!' : isDocMetaSaving ? 'Saving...' : 'Save Details'}
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  {/* Title & Robot */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Title of Document</span>
+                      <input
+                        type="text"
+                        value={docMeta.docTitle !== undefined ? docMeta.docTitle : `Humanoid Requirements Specification for ${project?.name || ''}`}
+                        onChange={(e) => setDocMeta({ ...docMeta, docTitle: e.target.value })}
+                        className="font-bold text-slate-900 dark:text-white text-sm leading-snug w-full bg-transparent border-0 border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 focus:bg-slate-50/50 dark:focus:bg-slate-700/50 outline-none mt-0.5 px-0 py-0.5 transition rounded break-words"
+                        placeholder={`Humanoid Requirements Specification for ${project?.name || ''}`}
+                        title="Click to edit document title (Save Details to persist)"
+                      />
+                    </div>
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Robot Model / Name</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-sm break-words block mt-0.5">{project?.humanoidName || '-'}</span>
+                    </div>
+                  </div>
+
+                  {/* Version, Status & Release Date */}
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Version</span>
+                      <span className="font-bold text-indigo-600 dark:text-indigo-400 text-sm font-mono block mt-0.5">
+                        {revisionHistory.length > 0 ? revisionHistory[revisionHistory.length - 1]?.version : (project?.docVersion || 'v1.0')}
+                      </span>
+                    </div>
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Release Date</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 text-sm block mt-0.5">{project?.releaseDate || '-'}</span>
+                    </div>
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex flex-col justify-between">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Draft / Final</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = docMeta.docStatus === 'Final' ? 'Draft' : 'Final';
+                          setDocMeta(prev => ({ ...prev, docStatus: next }));
+                        }}
+                        className={`px-3 py-1 rounded-full font-bold text-xs tracking-wide uppercase transition self-start border cursor-pointer mt-1 ${
+                          docMeta.docStatus === 'Final'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        {docMeta.docStatus || 'Draft'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Written By & Date Written */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Written By</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm block mt-0.5">{project?.writtenBy || '-'}</span>
+                    </div>
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <div className="flex justify-between items-center mb-1">
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Date Written</span>
+                        <button
+                          type="button"
+                          onClick={() => setDocMeta(prev => ({ ...prev, dateWritten: new Date().toISOString().split('T')[0].replace(/-/g, '/') }))}
+                          className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                          title="Set to today's date"
+                        >
+                          <Calendar className="w-3 h-3" /> Today
+                        </button>
+                      </div>
+                      <input
+                        type="date"
+                        value={formatDateForInput(docMeta.dateWritten)}
+                        onChange={e => setDocMeta({ ...docMeta, dateWritten: e.target.value ? e.target.value.replace(/-/g, '/') : '' })}
+                        className="w-full text-sm font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 cursor-pointer [color-scheme:light] dark:[color-scheme:dark]"
+                        title="Click calendar icon or field to pick a date"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Reviewed By & Date Reviewed */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Reviewed By</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm block mt-0.5">{project?.reviewedBy || '-'}</span>
+                    </div>
+                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
+                      <div className="flex justify-between items-center mb-1">
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Date Reviewed</span>
+                        <button
+                          type="button"
+                          onClick={() => setDocMeta(prev => ({ ...prev, dateReviewed: new Date().toISOString().split('T')[0].replace(/-/g, '/') }))}
+                          className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                          title="Set to today's date"
+                        >
+                          <Calendar className="w-3 h-3" /> Today
+                        </button>
+                      </div>
+                      <input
+                        type="date"
+                        value={formatDateForInput(docMeta.dateReviewed)}
+                        onChange={e => setDocMeta({ ...docMeta, dateReviewed: e.target.value ? e.target.value.replace(/-/g, '/') : '' })}
+                        className="w-full text-sm font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 cursor-pointer [color-scheme:light] dark:[color-scheme:dark]"
+                        title="Click calendar icon or field to pick a date"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Sections changed in this version */}
+                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex justify-between items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Sections Changed in this Version</span>
+                        {parsedChangedSections.length > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800">
+                            {parsedChangedSections[0].includes('All sections') 
+                              ? 'Initial Release'
+                              : `${parsedChangedSections.length} ${parsedChangedSections.length === 1 ? 'section' : 'sections'}`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingSectionsChanged(!isEditingSectionsChanged)}
+                          className={`text-xs px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 transition cursor-pointer ${
+                            isEditingSectionsChanged
+                              ? 'bg-indigo-50 dark:bg-indigo-950 border-indigo-300 dark:border-indigo-700 text-indigo-600 dark:text-indigo-400'
+                              : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400'
+                          }`}
+                          title="Toggle manual text edit"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>{isEditingSectionsChanged ? 'Done' : 'Edit'}</span>
+                        </button>
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/80 dark:border-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1" title="Automatically detected from modified sections">
+                          <Check className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" /> Auto
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleReloadSections}
+                          disabled={isReloadingSections}
+                          title="Click to re-scan all document sections"
+                          className="text-slate-400 hover:text-indigo-600 dark:text-slate-500 dark:hover:text-indigo-400 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isReloadingSections ? 'animate-spin text-indigo-600 dark:text-indigo-400' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Banner if many individual sections detected */}
+                    {parsedChangedSections.length > 15 && (
+                      <div className="flex items-center justify-between gap-2 p-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg text-xs text-amber-800 dark:text-amber-300">
+                        <div className="flex items-center gap-1.5">
+                          <Info className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                          <span>{parsedChangedSections.length} individual sections detected. For an initial specification release, IEEE/ISO standards recommend &quot;All sections (Initial Release)&quot;.</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = 'All sections (Initial Release)';
+                            setDocMeta(prev => ({ ...prev, sectionsChanged: val }));
+                            saveDocMeta({ ...docMeta, sectionsChanged: val });
+                          }}
+                          className="shrink-0 px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition cursor-pointer"
+                        >
+                          Set Initial Release
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Multi-line wrapping badges container */}
+                    <div className="bg-slate-50/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 min-h-[44px] max-h-56 overflow-y-auto">
+                      {parsedChangedSections.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {parsedChangedSections.map((sec, idx) => {
+                            const isInitialRelease = sec.includes('All sections') || sec.includes('Initial Release');
+                            return (
+                              <span 
+                                key={idx} 
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border shadow-2xs transition ${
+                                  isInitialRelease
+                                    ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 font-bold'
+                                    : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-600'
+                                }`}
+                              >
+                                {isInitialRelease ? (
+                                  <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
+                                ) : (
+                                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span>
+                                )}
+                                <span>{sec}</span>
+                                {isEditingSectionsChanged && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSectionTag(sec)}
+                                    className="text-slate-400 hover:text-rose-500 ml-0.5 cursor-pointer"
+                                    title={`Remove ${sec}`}
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-slate-400 dark:text-slate-500 italic py-1 px-1">
+                          No sections modified yet (None)
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Expandable / Manual edit textarea for multi-line editing */}
+                    {isEditingSectionsChanged && (
+                      <div className="space-y-2 pt-1 animate-in fade-in duration-150">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Presets:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const val = 'All sections (Initial Release)';
+                              setDocMeta(prev => ({ ...prev, sectionsChanged: val }));
+                              saveDocMeta({ ...docMeta, sectionsChanged: val });
+                            }}
+                            className="text-[11px] px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900 font-semibold transition cursor-pointer flex items-center gap-1"
+                          >
+                            <Sparkles className="w-3 h-3" /> All sections (Initial Release)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleReloadSections}
+                            disabled={isReloadingSections}
+                            className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold transition cursor-pointer flex items-center gap-1"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isReloadingSections ? 'animate-spin' : ''}`} /> Auto-scan Sections
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDocMeta(prev => ({ ...prev, sectionsChanged: 'None' }));
+                              saveDocMeta({ ...docMeta, sectionsChanged: 'None' });
+                            }}
+                            className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold transition cursor-pointer"
+                          >
+                            Clear (None)
+                          </button>
+                        </div>
+                        <div className="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                          <span>Edit comma-separated sections or custom description:</span>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={docMeta.sectionsChanged}
+                          onChange={e => setDocMeta({ ...docMeta, sectionsChanged: e.target.value })}
+                          placeholder="e.g. All sections (Initial Release) or Section 3.1, Section 3.2"
+                          className="w-full text-xs font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 resize-y leading-relaxed"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Row 2: Project Team & Active Specification Sections (Side-by-Side, Perfectly Aligned) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+              
+              {/* Project Team Card */}
+              <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+                    <Users className="w-4.5 h-4.5 text-indigo-500 dark:text-indigo-400" />
+                    <span>Project Team ({project?.team?.length || 0})</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {(project?.team || []).map((m, i) => (
+                      <div key={i} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 flex items-center gap-3 shadow-2xs transition hover:border-slate-300 dark:hover:border-slate-600">
+                        <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-800 dark:text-indigo-300 font-bold text-sm">
+                          {m.name ? m.name.charAt(0).toUpperCase() : '?'}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{m.name}</div>
+                          <div className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold">{m.role}</div>
+                        </div>
+                      </div>
+                    ))}
+                    {(!project?.team || project.team.length === 0) && (
+                      <div className="text-slate-400 dark:text-slate-500 italic text-sm p-2 col-span-2">No team members added yet.</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Requirement Specifications Card */}
+              <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+                    <Layers className="w-4.5 h-4.5 text-violet-500 dark:text-violet-400" />
+                    <span>Active Specification Sections</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {reqTabs.map(req => (
+                      <div key={req} className="bg-white dark:bg-slate-800 border border-violet-200/80 dark:border-violet-900/60 rounded-xl px-4 py-3.5 flex items-center gap-3 shadow-2xs transition hover:border-violet-300 dark:hover:border-violet-700">
+                        <div className="w-8 h-8 rounded-full bg-violet-100 dark:bg-violet-950 border border-violet-200 dark:border-violet-800 flex items-center justify-center text-violet-700 dark:text-violet-300 flex-shrink-0">
+                          <CheckCircle2 className="w-4.5 h-4.5" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">{req}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Row 3: Approvers Grid (Dynamic Columns: 2 Columns for 2 Approvers with zero trailing empty space) */}
+            <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-5 shadow-xs">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                <Award className="w-4.5 h-4.5 text-amber-500 dark:text-amber-400" />
+                <span>Name and Signature of Approvers</span>
+              </div>
+              
+              {(() => {
+                const approversList = parseApprovers(project?.approvers);
+                const gridClass = approversList.length <= 1 
+                  ? 'grid-cols-1 max-w-xl mx-auto' 
+                  : approversList.length === 2 
+                  ? 'grid-cols-1 md:grid-cols-2' 
+                  : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3';
+
+                return (
+                  <div className={`grid ${gridClass} gap-5`}>
+                    {approversList.map((approver, idx) => {
+                      const isPending = !approver.signature || approver.signature === 'Pending';
+                      const isSigDataUrl = approver.signature && approver.signature.startsWith('data:');
+                      const hasChop = approver.chop && approver.chop.startsWith('data:');
+
+                      return (
+                        <div key={idx} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 flex flex-col justify-between min-h-[150px] shadow-2xs relative overflow-hidden transition hover:shadow-sm hover:border-slate-300 dark:hover:border-slate-600">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <span className="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider block">Approver {idx + 1}</span>
+                              <span className="font-bold text-slate-900 dark:text-white text-base block mt-0.5">{approver.name}</span>
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-medium block mt-0.5">{approver.role || 'Approver'}</span>
+                            </div>
+                            <div className="flex flex-col items-end gap-1.5">
+                              {isPending ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  <Clock className="w-3.5 h-3.5 animate-pulse" /> Pending Signature
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                  <CheckCircle2 className="w-3.5 h-3.5" /> Approved &amp; Signed
+                                </span>
+                              )}
+                              {hasChop && (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
+                                  <Stamp className="w-3.5 h-3.5" /> Official Seal
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          
+                          <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between min-h-[48px] gap-3">
+                            <div className="flex items-center gap-3 flex-1 flex-wrap">
+                              {isPending ? (
+                                <span className="text-slate-400 dark:text-slate-500 italic text-xs">Waiting for formal sign / seal...</span>
+                              ) : isSigDataUrl ? (
+                                <button
+                                  type="button"
+                                  title="Click to enlarge signature"
+                                  onClick={() => setPreviewZoomImage({ url: approver.signature, title: `${approver.name}'s Signature` })}
+                                  className="inline-block bg-white p-2 rounded-xl border border-slate-200 shadow-sm hover:border-indigo-500 transition cursor-zoom-in ring-1 ring-slate-200/80 dark:ring-slate-700"
+                                >
+                                  <img src={approver.signature} alt="Signature" className="h-12 max-w-[160px] object-contain block" />
+                                </button>
+                              ) : (
+                                <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-100 dark:border-slate-700">{approver.signature}</span>
+                              )}
+
+                              {hasChop && (
+                                <button
+                                  type="button"
+                                  title="Click to enlarge official seal"
+                                  onClick={() => setPreviewZoomImage({ url: approver.chop, title: `${approver.name}'s Official Stamp` })}
+                                  className="relative cursor-zoom-in hover:scale-105 transition bg-white p-1 rounded-full shadow-sm border border-slate-200 ring-1 ring-slate-200/80 dark:ring-slate-700"
+                                >
+                                  <img src={approver.chop} alt="Seal" className="h-14 w-14 object-contain rounded-full shadow-2xs block" />
+                                </button>
+                              )}
+                            </div>
+                            
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedApproverIndex(idx);
+                                setIsSignatureModalOpen(true);
+                              }}
+                              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition shadow-2xs hover:shadow-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            >
+                              <Stamp className="w-3.5 h-3.5" />
+                              {isPending ? "Sign & Stamp" : "Re-Sign / Stamp"}
+                            </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {parseApprovers(project?.approvers).length === 0 && (
+                  <div className="col-span-full text-slate-400 dark:text-slate-500 italic text-sm p-6 text-center bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl shadow-xs">
+                    No approvers specified for this project.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+
+            {/* Table 1.2: Document Revision History Card */}
+            <div className="bg-slate-50/40 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    <History className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+                    <span>Table 1.2: Document Revision History</span>
+                  </div>
+                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">Track version releases, descriptions of changes, and authoring approvals.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenAddRevision}
+                  className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Revision Entry
+                </button>
+              </div>
+
+              <div className="overflow-x-auto bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl shadow-xs">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-900/80 border-b border-slate-100 dark:border-slate-700 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      <th className="py-3 px-4 w-24">Version</th>
+                      <th className="py-3 px-4">Description of Changes</th>
+                      <th className="py-3 px-4 w-32">Date</th>
+                      <th className="py-3 px-4 w-40">Approved By</th>
+                      <th className="py-3 px-4 w-32">Revised By</th>
+                      <th className="py-3 px-3 w-20 text-center">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-50 dark:divide-slate-700">
+                    {revisionHistory.map((rev, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/50 dark:hover:bg-slate-700/40 transition">
+                        <td className="py-3.5 px-4 font-bold font-mono text-indigo-600 dark:text-indigo-400">{rev.version}</td>
+                        <td className="py-3.5 px-4 text-slate-800 dark:text-slate-100 font-medium leading-relaxed">{rev.description}</td>
+                        <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400 font-mono text-xs">{rev.date || '-'}</td>
+                        <td className="py-3.5 px-4 text-slate-700 dark:text-slate-200 font-semibold">{rev.approvedBy || '-'}</td>
+                        <td className="py-3.5 px-4 text-slate-600 dark:text-slate-300">{rev.revisedBy || '-'}</td>
+                        <td className="py-3 px-3 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditRevision(idx)}
+                              className="p-1 text-slate-400 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 rounded hover:bg-indigo-50 dark:hover:bg-slate-700 transition cursor-pointer"
+                              title="Edit Revision"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRevision(idx)}
+                              className="p-1 text-slate-400 hover:text-red-600 dark:text-slate-400 dark:hover:text-rose-400 rounded hover:bg-red-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                              title="Delete Revision"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {revisionHistory.length === 0 && (
+                      <tr>
+                        <td colSpan="6" className="text-center py-6 text-slate-400 dark:text-slate-500 italic">
+                          No revisions recorded yet. Click "+ Add Revision Entry" to add one.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+          </div>
+        )}
+
+        {/* 1. Reference Tab (1.5.1 and 1.5.2) */}
+        {(activeTab === 'Reference' || activeTab === 'Glossary & References') && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  1.5 References
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Manage compliance standards, regulations, and guidance reference documents.</p>
+              </div>
+            </div>
+
+            {/* Sub-Tab Navigation Bar for References */}
+            <div className="bg-slate-50 dark:bg-slate-800 border border-slate-150 dark:border-slate-700 p-1 rounded-2xl flex flex-wrap gap-1 w-full md:w-max">
+              {[
+                { id: 'compliance', label: '1.5.1 Compliance References', count: complianceList.length, icon: ShieldCheck },
+                { id: 'guidance', label: '1.5.2 Guidance Documents', count: guidanceList.length, icon: BookOpen },
+              ].map(sub => {
+                const SubIcon = sub.icon;
+                const isActive = (activeGlossarySubTab === 'guidance' && sub.id === 'guidance') || (activeGlossarySubTab !== 'guidance' && sub.id === 'compliance');
+                return (
+                  <button
+                    key={sub.id}
+                    onClick={() => {
+                      setActiveGlossarySubTab(sub.id);
+                      setGlossarySearchQuery('');
+                    }}
+                    className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer ${
+                      isActive 
+                        ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-100 dark:shadow-none' 
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <SubIcon className="w-3.5 h-3.5" />
+                    <span>{sub.label}</span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                      isActive 
+                        ? 'bg-white/20 text-white' 
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}>
+                      {sub.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Section Guideline Container */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+              <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
+                <Info className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
+                <span className="font-medium text-slate-700 dark:text-slate-200">
+                  {activeGlossarySubTab === 'guidance' 
+                    ? "Provides references for standards guidance, guidelines, or non-mandatory reference documents."
+                    : "Provides references for compliance with regulations, industry standards, or guidelines."}
+                </span>
+              </div>
+            </div>
+
+            {/* Filter Search Bar & Add Button */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="relative flex-1 max-w-md">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder={`Search ${activeGlossarySubTab === 'guidance' ? 'guidance documents' : 'references'}...`}
+                  value={glossarySearchQuery}
+                  onChange={(e) => setGlossarySearchQuery(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50/50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none transition-all font-medium text-slate-800 dark:text-white"
+                />
+              </div>
+              
+              <button 
+                onClick={() => handleOpenAddEntryModal(activeGlossarySubTab === 'guidance' ? 'guidance' : 'compliance')}
+                className="flex items-center justify-center gap-1.5 px-4.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs hover:shadow-sm cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{activeGlossarySubTab === 'guidance' ? 'Add Guidance Document' : 'Add Reference'}</span>
+              </button>
+            </div>
+
+            {/* Table Card */}
+            <div className="border border-slate-150 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-800/80 shadow-sm overflow-hidden">
+              <div className="grid grid-cols-12 gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/60 dark:bg-slate-900/70 px-5 py-3.5 border-b border-slate-100 dark:border-slate-700">
+                {activeGlossarySubTab === 'guidance' ? (
+                  <>
+                    <div className="col-span-5">Guidance ID / Document</div>
+                    <div className="col-span-6">Guidance Title / Source</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="col-span-5">References</div>
+                    <div className="col-span-6">Title / Description</div>
+                  </>
+                )}
+                <div className="col-span-1 text-center">Action</div>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-700 p-2 max-h-[500px] overflow-y-auto">
+                {activeGlossarySubTab === 'guidance' ? (
+                  guidanceList.filter(item => 
+                    (item.guidanceId || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                    (item.title || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                  ).map((item) => (
+                    <div key={item.id} className="grid grid-cols-12 gap-3 items-start p-2.5 transition hover:bg-slate-50/50 dark:hover:bg-slate-700/40 rounded-xl">
+                      <div className="col-span-5">
+                        <textarea 
+                          rows={2}
+                          value={item.guidanceId} 
+                          onChange={e => updateGuidance(item.id, 'guidanceId', e.target.value)} 
+                          placeholder="e.g. HTG Spec" 
+                          className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none font-semibold text-slate-800 dark:text-slate-100 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                        />
+                      </div>
+                      <div className="col-span-6">
+                        <textarea 
+                          rows={2}
+                          value={item.title} 
+                          onChange={e => updateGuidance(item.id, 'title', e.target.value)} 
+                          placeholder="Title / Source" 
+                          className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none text-slate-700 dark:text-slate-300 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                        />
+                      </div>
+                      <div className="col-span-1 flex justify-center pt-2">
+                        <button 
+                          onClick={() => deleteGuidanceRow(item.id)} 
+                          className="bg-red-50 hover:bg-red-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-red-600 dark:text-rose-400 p-2.5 rounded-xl transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  complianceList.filter(item => 
+                    (item.standardId || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                    (item.title || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                  ).map((item) => (
+                    <div key={item.id} className="grid grid-cols-12 gap-3 items-start p-2.5 transition hover:bg-slate-50/50 dark:hover:bg-slate-700/40 rounded-xl">
+                      <div className="col-span-5">
+                        <textarea 
+                          rows={2}
+                          value={item.standardId} 
+                          onChange={e => updateCompliance(item.id, 'standardId', e.target.value)} 
+                          placeholder="e.g. ISO 13482, IEEE Std 1872, or EU AI Act" 
+                          className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none font-semibold text-slate-800 dark:text-slate-100 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                        />
+                      </div>
+                      <div className="col-span-6">
+                        <textarea 
+                          rows={2}
+                          value={item.title} 
+                          onChange={e => updateCompliance(item.id, 'title', e.target.value)} 
+                          placeholder="Reference Title or Description" 
+                          className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none text-slate-700 dark:text-slate-300 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                        />
+                      </div>
+                      <div className="col-span-1 flex justify-center pt-2">
+                        <button 
+                          onClick={() => deleteComplianceRow(item.id)} 
+                          className="bg-red-50 hover:bg-red-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-red-600 dark:text-rose-400 p-2.5 rounded-xl transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+
+                {((activeGlossarySubTab === 'guidance' && guidanceList.filter(item => 
+                    (item.guidanceId || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                    (item.title || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                  ).length === 0) ||
+                  (activeGlossarySubTab !== 'guidance' && complianceList.filter(item => 
+                    (item.standardId || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                    (item.title || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                  ).length === 0)) && (
+                  <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+                    <div className="w-12 h-12 rounded-full bg-slate-50 dark:bg-slate-700 border border-slate-100 dark:border-slate-600 flex items-center justify-center text-slate-400 mb-3">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">No matching references found</div>
+                    <p className="text-xs text-slate-400 mt-1 max-w-xs leading-relaxed">
+                      {glossarySearchQuery 
+                        ? "Try adjusting your search criteria or clear the query to see all results." 
+                        : "No entries yet. Click the button above to add a reference."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 2. Terms & Definitions Tab (1.6) */}
+        {activeTab === 'Terms & Definitions' && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
+                  <HelpCircle className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  1.6 Terms & Definitions
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Define specialized terminology and vocabulary specific to the humanoid system.</p>
+              </div>
+            </div>
+
+            {/* Section Guideline Container */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+              <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
+                <Info className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
+                <span className="font-medium text-slate-700 dark:text-slate-200">
+                  {guidelinesDB["Terms and Definitions"] || "Define terminology specific to the humanoid system."}
+                </span>
+              </div>
+            </div>
+
+            {/* Filter Search Bar & Add Button */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="relative flex-1 max-w-md">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder="Search terms & definitions..."
+                  value={glossarySearchQuery}
+                  onChange={(e) => setGlossarySearchQuery(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50/50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none transition-all font-medium text-slate-800 dark:text-white"
+                />
+              </div>
+              
+              <button 
+                onClick={() => handleOpenAddEntryModal('term')}
+                className="flex items-center justify-center gap-1.5 px-4.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs hover:shadow-sm cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Term Definition</span>
+              </button>
+            </div>
+
+            {/* Table Card */}
+            <div className="border border-slate-150 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-800/80 shadow-sm overflow-hidden">
+              <div className="grid grid-cols-12 gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/60 dark:bg-slate-900/70 px-5 py-3.5 border-b border-slate-100 dark:border-slate-700">
+                <div className="col-span-4">Term / Keyword</div>
+                <div className="col-span-7">Definition / Explanation</div>
+                <div className="col-span-1 text-center">Action</div>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-700 p-2 max-h-[500px] overflow-y-auto">
+                {glossaryList.filter(item => 
+                  (item.term || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                  (item.definition || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                ).map((item) => (
+                  <div key={item.id} className="grid grid-cols-12 gap-3 items-start p-2.5 transition hover:bg-slate-50/50 dark:hover:bg-slate-700/40 rounded-xl">
+                    <div className="col-span-4">
+                      <textarea 
+                        rows={2}
+                        value={item.term} 
+                        onChange={e => updateGlossary(item.id, 'term', e.target.value)} 
+                        placeholder="e.g. SLAM" 
+                        className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none font-semibold text-slate-800 dark:text-slate-100 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                      />
+                    </div>
+                    <div className="col-span-7">
+                      <textarea 
+                        rows={2}
+                        value={item.definition} 
+                        onChange={e => updateGlossary(item.id, 'definition', e.target.value)} 
+                        placeholder="Definition / Explanation" 
+                        className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none text-slate-700 dark:text-slate-300 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                      />
+                    </div>
+                    <div className="col-span-1 flex justify-center pt-2">
+                      <button 
+                        onClick={() => deleteGlossaryRow(item.id)} 
+                        className="bg-red-50 hover:bg-red-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-red-600 dark:text-rose-400 p-2.5 rounded-xl transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {glossaryList.filter(item => 
+                  (item.term || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                  (item.definition || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                ).length === 0 && (
+                  <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+                    <div className="w-12 h-12 rounded-full bg-slate-50 dark:bg-slate-700 border border-slate-100 dark:border-slate-600 flex items-center justify-center text-slate-400 mb-3">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">No matching terms found</div>
+                    <p className="text-xs text-slate-400 mt-1 max-w-xs leading-relaxed">
+                      {glossarySearchQuery 
+                        ? "Try adjusting your search criteria or clear the query to see all results." 
+                        : "No terms defined yet. Click the button above to define your first term."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 3. Acronyms & Abbreviations Tab (1.7) */}
+        {activeTab === 'Acronyms & Abbreviations' && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
+                  <Tag className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  1.7 Acronyms & Abbreviations
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Define acronyms, initialisms, and abbreviations specific to the humanoid system.</p>
+              </div>
+            </div>
+
+            {/* Section Guideline Container */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+              <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
+                <Info className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
+                <span className="font-medium text-slate-700 dark:text-slate-200">
+                  {guidelinesDB["Acronyms and Abbreviations"] || "Define acronyms and abbreviations specific to the humanoid system."}
+                </span>
+              </div>
+            </div>
+
+            {/* Filter Search Bar & Add Button */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="relative flex-1 max-w-md">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder="Search acronyms & abbreviations..."
+                  value={glossarySearchQuery}
+                  onChange={(e) => setGlossarySearchQuery(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl text-xs bg-slate-50/50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none transition-all font-medium text-slate-800 dark:text-white"
+                />
+              </div>
+              
+              <button 
+                onClick={() => handleOpenAddEntryModal('acronym')}
+                className="flex items-center justify-center gap-1.5 px-4.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs hover:shadow-sm cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Acronym Definition</span>
+              </button>
+            </div>
+
+            {/* Table Card */}
+            <div className="border border-slate-150 dark:border-slate-700 rounded-2xl bg-white dark:bg-slate-800/80 shadow-sm overflow-hidden">
+              <div className="grid grid-cols-12 gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/60 dark:bg-slate-900/70 px-5 py-3.5 border-b border-slate-100 dark:border-slate-700">
+                <div className="col-span-4">Acronym / Abbreviation</div>
+                <div className="col-span-7">Full Meaning</div>
+                <div className="col-span-1 text-center">Action</div>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-700 p-2 max-h-[500px] overflow-y-auto">
+                {acronymsList.filter(item => 
+                  (item.acronym || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                  (item.definition || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                ).map((item) => (
+                  <div key={item.id} className="grid grid-cols-12 gap-3 items-start p-2.5 transition hover:bg-slate-50/50 dark:hover:bg-slate-700/40 rounded-xl">
+                    <div className="col-span-4">
+                      <textarea 
+                        rows={2}
+                        value={item.acronym} 
+                        onChange={e => updateAcronym(item.id, 'acronym', e.target.value)} 
+                        placeholder="e.g. HRI" 
+                        className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none font-semibold text-slate-800 dark:text-slate-100 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                      />
+                    </div>
+                    <div className="col-span-7">
+                      <textarea 
+                        rows={2}
+                        value={item.definition} 
+                        onChange={e => updateAcronym(item.id, 'definition', e.target.value)} 
+                        placeholder="Full Meaning / Definition" 
+                        className="w-full border border-slate-200 dark:border-slate-600/80 rounded-xl p-2.5 text-xs bg-slate-50/30 dark:bg-slate-900 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none text-slate-700 dark:text-slate-300 transition-all resize-y min-h-[44px] whitespace-normal break-words leading-relaxed"
+                      />
+                    </div>
+                    <div className="col-span-1 flex justify-center pt-2">
+                      <button 
+                        onClick={() => deleteAcronymRow(item.id)} 
+                        className="bg-red-50 hover:bg-red-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/50 text-red-600 dark:text-rose-400 p-2.5 rounded-xl transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {acronymsList.filter(item => 
+                  (item.acronym || '').toLowerCase().includes(glossarySearchQuery.toLowerCase()) ||
+                  (item.definition || '').toLowerCase().includes(glossarySearchQuery.toLowerCase())
+                ).length === 0 && (
+                  <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
+                    <div className="w-12 h-12 rounded-full bg-slate-50 dark:bg-slate-700 border border-slate-100 dark:border-slate-600 flex items-center justify-center text-slate-400 mb-3">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">No matching acronyms found</div>
+                    <p className="text-xs text-slate-400 mt-1 max-w-xs leading-relaxed">
+                      {glossarySearchQuery 
+                        ? "Try adjusting your search criteria or clear the query to see all results." 
+                        : "No acronyms defined yet. Click the button above to define your first acronym."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'Generate Document' && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/90 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
+            {/* Top Title & Header */}
+            <div className="border-b border-slate-150 dark:border-slate-800 pb-6">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-800 flex items-center justify-center">
+                    <FileDown className="w-5 h-5" />
+                  </div>
+                  Compile &amp; Export Software Requirements Specification
+                </h2>
+              </div>
+            </div>
+            
+            {/* Section 1: Choose Requirement Specifications */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs flex items-center justify-center font-mono">1</span>
+                    Select Specification Modules to Include
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Choose which requirement layers should be compiled into the final document.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                {(!project?.selectedReqTypes || project.selectedReqTypes.some(t => t.toLowerCase().includes('business'))) && (
+                  <label className={`flex items-center gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    exportOptions.BusinessRS 
+                      ? 'bg-blue-50/60 dark:bg-blue-950/50 border-blue-400 dark:border-blue-600 text-blue-950 dark:text-blue-200 font-bold shadow-2xs' 
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 opacity-60 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}>
+                    <input 
+                      type="checkbox" 
+                      checked={exportOptions.BusinessRS} 
+                      onChange={(e) => setExportOptions({ ...exportOptions, BusinessRS: e.target.checked })}
+                      className="w-4 h-4 text-blue-600 rounded border-slate-300 dark:border-slate-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span className="text-sm font-bold">BusinessRS</span>
+                  </label>
+                )}
+
+                {(!project?.selectedReqTypes || project.selectedReqTypes.some(t => t.toLowerCase().includes('stakeholder'))) && (
+                  <label className={`flex items-center gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    exportOptions.StakeholderRS 
+                      ? 'bg-indigo-50/60 dark:bg-indigo-950/50 border-indigo-400 dark:border-indigo-600 text-indigo-950 dark:text-indigo-200 font-bold shadow-2xs' 
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 opacity-60 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}>
+                    <input 
+                      type="checkbox" 
+                      checked={exportOptions.StakeholderRS} 
+                      onChange={(e) => setExportOptions({ ...exportOptions, StakeholderRS: e.target.checked })}
+                      className="w-4 h-4 text-indigo-600 rounded border-slate-300 dark:border-slate-600 focus:ring-indigo-500 cursor-pointer"
+                    />
+                    <span className="text-sm font-bold">StakeholderRS</span>
+                  </label>
+                )}
+
+                {(!project?.selectedReqTypes || project.selectedReqTypes.some(t => t.toLowerCase().includes('system'))) && (
+                  <label className={`flex items-center gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    exportOptions.SystemRS 
+                      ? 'bg-emerald-50/60 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-600 text-emerald-950 dark:text-emerald-200 font-bold shadow-2xs' 
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 opacity-60 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}>
+                    <input 
+                      type="checkbox" 
+                      checked={exportOptions.SystemRS} 
+                      onChange={(e) => setExportOptions({ ...exportOptions, SystemRS: e.target.checked })}
+                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 dark:border-slate-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <span className="text-sm font-bold">SystemRS</span>
+                  </label>
+                )}
+
+                {(!project?.selectedReqTypes || project.selectedReqTypes.some(t => t.toLowerCase().includes('software'))) && (
+                  <label className={`flex items-center gap-3 p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    exportOptions.SoftwareRS 
+                      ? 'bg-purple-50/60 dark:bg-purple-950/50 border-purple-400 dark:border-purple-600 text-purple-950 dark:text-purple-200 font-bold shadow-2xs' 
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 opacity-60 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}>
+                    <input 
+                      type="checkbox" 
+                      checked={exportOptions.SoftwareRS} 
+                      onChange={(e) => setExportOptions({ ...exportOptions, SoftwareRS: e.target.checked })}
+                      className="w-4 h-4 text-purple-600 rounded border-slate-300 dark:border-slate-600 focus:ring-purple-500 cursor-pointer"
+                    />
+                    <span className="text-sm font-bold">SoftwareRS</span>
+                  </label>
+                )}
+              </div>
+            </div>
+
+            {/* Section 2: Template Conformance & Completeness Audit */}
+            <div className="bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-2xl p-6 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200/80 dark:border-slate-700 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 bg-indigo-100/70 dark:bg-indigo-950 border border-indigo-200 dark:border-indigo-800 rounded-lg text-indigo-700 dark:text-indigo-300">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
+                      Humanoid-ReqSpec-Template Conformance Audit
+                    </h3>
+                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                      templateAuditMetrics.blankList.length === 0 && templateAuditMetrics.disabledList.length === 0
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                        : templateAuditMetrics.blankList.length === 0
+                        ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                        : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                    }`}>
+                      {templateAuditMetrics.conformanceScore}% Template Conformance
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Automated verification against the official Humanoid-ReqSpec-Template. Highlights disabled sections and unfilled blank sections.
+                  </p>
+                </div>
+              </div>
+
+              {/* Metric Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Template Sections</div>
+                  <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">{templateAuditMetrics.totalCount}</div>
+                  <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">Across selected modules</div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Marked Completed</div>
+                  <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-1">{templateAuditMetrics.completedList.length}</div>
+                  <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 font-medium">Marked Done by authors</div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Blank / Incomplete</div>
+                  <div className="text-lg font-bold text-amber-600 dark:text-amber-400 mt-1">{templateAuditMetrics.blankList.length}</div>
+                  <div className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5 font-medium">No text or requirements</div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Disabled Sections</div>
+                  <div className="text-lg font-bold text-purple-600 dark:text-purple-400 mt-1">{templateAuditMetrics.disabledList.length}</div>
+                  <div className="text-[11px] text-purple-600/80 dark:text-purple-400/80 mt-0.5 font-medium">Excluded with reason</div>
+                </div>
+              </div>
+
+              {/* Disabled Sections List */}
+              {templateAuditMetrics.disabledList.length > 0 && (
+                <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-white">
+                    <Ban className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                    <span>Disabled Template Sections ({templateAuditMetrics.disabledList.length})</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-700 max-h-48 overflow-y-auto pr-1">
+                    {templateAuditMetrics.disabledList.map(item => (
+                      <div key={`${item.moduleKey}:${item.id}`} className="py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-slate-800 dark:text-white">{item.id} {item.title}</span>
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 ml-2 font-mono">({item.moduleKey})</span>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 italic mt-0.5">
+                            &ldquo;{item.disabledReason || 'No reason specified'}&rdquo; &bull; Disabled by <strong className="text-slate-700 dark:text-slate-300">{item.disabledBy || 'Team Member'}</strong>
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setActiveTab(formatTabName(item.moduleKey));
+                            setActiveSectionId(item.id);
+                            setViewMode('editor');
+                          }}
+                          className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-semibold shrink-0 cursor-pointer"
+                        >
+                          Inspect Section &rarr;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Blank Sections Warning */}
+              {templateAuditMetrics.blankList.length > 0 && (
+                <div className="bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <span>Template Deviation Warning: Blank Sections ({templateAuditMetrics.blankList.length})</span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    The following sections from the official template are currently enabled but contain no descriptive content or requirements. Consider adding content or disabling them with rationale before finalizing your export.
+                  </p>
+                  <div className="divide-y divide-amber-200/60 dark:divide-amber-900/40 max-h-48 overflow-y-auto pr-1 bg-white/70 dark:bg-slate-900/60 rounded-lg p-2.5 border border-amber-200/50 dark:border-amber-900/50">
+                    {templateAuditMetrics.blankList.map(item => (
+                      <div key={`${item.moduleKey}:${item.id}`} className="py-1.5 text-xs flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          <strong>{item.id}</strong> {item.title} <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">({item.moduleKey})</span>
+                        </span>
+                        <button
+                          onClick={() => {
+                            setActiveTab(formatTabName(item.moduleKey));
+                            setActiveSectionId(item.id);
+                            setViewMode('editor');
+                          }}
+                          className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 font-bold shrink-0 cursor-pointer underline"
+                        >
+                          Fill Section &rarr;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {templateAuditMetrics.blankList.length === 0 && templateAuditMetrics.disabledList.length === 0 && (
+                <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3.5 flex items-center gap-3 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>All template sections in the selected specification modules are populated and compliant with the Humanoid-ReqSpec-Template.</span>
+                </div>
+              )}
+            </div>
+
+            {/* Section 3: Page Setup & Typography Customization */}
+            <div className="space-y-4 pt-6 border-t border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs flex items-center justify-center font-mono">3</span>
+                  Document Page Setup &amp; Typography
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Customize page margins, standard font family, and base size prior to compiling your document.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {/* Margin Preset Card */}
+                <div className="bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <Sliders className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+                        Page Margins
+                      </label>
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded-md border border-indigo-100 dark:border-indigo-800">
+                        {exportMarginPreset === 'normal' ? 'Word Default' : exportMarginPreset}
+                      </span>
+                    </div>
+                    <select
+                      value={exportMarginPreset}
+                      onChange={(e) => setExportMarginPreset(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none cursor-pointer transition shadow-2xs"
+                    >
+                      <option value="normal">Normal (1.0&quot; / 25.4 mm) - Standard Word</option>
+                      <option value="narrow">Narrow (0.5&quot; / 12.7 mm)</option>
+                      <option value="moderate">Moderate (1.0&quot; Top/Bottom, 0.75&quot; Sides)</option>
+                      <option value="wide">Wide (1.0&quot; Top/Bottom, 2.0&quot; Sides)</option>
+                    </select>
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 font-mono leading-relaxed">
+                    {exportMarginPreset === 'normal' && 'Top: 1.0" · Bottom: 1.0" · Left: 1.0" · Right: 1.0"'}
+                    {exportMarginPreset === 'narrow' && 'Top: 0.5" · Bottom: 0.5" · Left: 0.5" · Right: 0.5"'}
+                    {exportMarginPreset === 'moderate' && 'Top: 1.0" · Bottom: 1.0" · Left: 0.75" · Right: 0.75"'}
+                    {exportMarginPreset === 'wide' && 'Top: 1.0" · Bottom: 1.0" · Left: 2.0" · Right: 2.0"'}
+                  </div>
+                </div>
+
+                {/* Base Font Size Card with Live Preview */}
+                <div className="bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <Type className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+                        Base Font Size
+                      </label>
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded-md border border-indigo-100 dark:border-indigo-800">
+                        {exportFontSize} pt Body
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { size: 10, label: '10 pt', desc: 'Compact' },
+                        { size: 11, label: '11 pt', desc: 'Word Default' },
+                        { size: 12, label: '12 pt', desc: 'Large' },
+                      ].map((item) => (
+                        <button
+                          key={item.size}
+                          type="button"
+                          onClick={() => setExportFontSize(item.size)}
+                          className={`p-2 rounded-xl border text-center transition cursor-pointer flex flex-col items-center justify-center ${
+                            exportFontSize === item.size
+                              ? 'bg-indigo-50 dark:bg-indigo-950 border-indigo-600 dark:border-indigo-500 text-indigo-900 dark:text-indigo-200 font-bold shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium'
+                          }`}
+                        >
+                          <span className="text-xs font-bold">{item.label}</span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{item.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-2 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-all">
+                    <div 
+                      className="text-slate-900 dark:text-slate-100 font-normal leading-snug break-words"
+                      style={{ 
+                        fontSize: `${exportFontSize}pt`,
+                        fontFamily: exportFontFamily === 'Times New Roman' ? "'Times New Roman', Times, serif" :
+                                    exportFontFamily === 'Arial' ? "Arial, Helvetica, sans-serif" :
+                                    exportFontFamily === 'Segoe UI' ? "'Segoe UI', Tahoma, sans-serif" :
+                                    exportFontFamily === 'Georgia' ? "Georgia, serif" :
+                                    "Calibri, 'Segoe UI', Arial, sans-serif"
+                      }}
+                    >
+                      Sample {exportFontSize} pt: Humanoid shall balance on rough surfaces.
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium pt-1 border-t border-slate-100 dark:border-slate-800">
+                      {exportFontSize === 11 
+                        ? '✓ Standard 11 pt default matching formal IEEE / Word documents' 
+                        : `Scales all headings, body text, and tables relative to ${exportFontSize} pt`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Font Family Card */}
+                <div className="bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <BookOpen className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+                        Font Family
+                      </label>
+                      <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-2 py-0.5 rounded-md border border-indigo-100 dark:border-indigo-800">
+                        {exportFontFamily}
+                      </span>
+                    </div>
+                    <select
+                      value={exportFontFamily}
+                      onChange={(e) => setExportFontFamily(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl p-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none cursor-pointer transition shadow-2xs"
+                    >
+                      <option value="Calibri">Calibri (Modern Word Default)</option>
+                      <option value="Times New Roman">Times New Roman (Academic / Formal)</option>
+                      <option value="Arial">Arial (Clean Sans-Serif)</option>
+                      <option value="Segoe UI">Segoe UI (Contemporary Technical)</option>
+                      <option value="Georgia">Georgia (Executive Serif)</option>
+                    </select>
+                  </div>
+                  <div 
+                    className="text-xs text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 truncate font-normal"
+                    style={{
+                      fontFamily: exportFontFamily === 'Times New Roman' ? "'Times New Roman', Times, serif" :
+                                  exportFontFamily === 'Arial' ? "Arial, Helvetica, sans-serif" :
+                                  exportFontFamily === 'Segoe UI' ? "'Segoe UI', Tahoma, sans-serif" :
+                                  exportFontFamily === 'Georgia' ? "Georgia, serif" :
+                                  "Calibri, 'Segoe UI', Arial, sans-serif"
+                    }}
+                  >
+                    Sample: Humanoid Robotics Requirements Specification
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Settings Summary Banner (Moved Upward before Download Document) */}
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-5 py-3.5 rounded-2xl shadow-2xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-slate-900 dark:text-white">Configuration Applied:</span>
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  {exportMarginPreset === 'normal' ? 'Normal Margins (1.0")' : exportMarginPreset.charAt(0).toUpperCase() + exportMarginPreset.slice(1) + ' Margins'}
+                  {' · '}
+                  {exportFontSize} pt Base Font
+                  {' · '}
+                  {exportFontFamily}
+                </span>
+              </div>
+              <div className="text-xs text-blue-700 dark:text-blue-300 font-semibold flex items-center gap-1.5 bg-blue-50 dark:bg-blue-950/60 px-3 py-1 rounded-full border border-blue-200 dark:border-blue-800">
+                <span>✓</span> Formats synchronized across PDF, DOCX &amp; Print
+              </div>
+            </div>
+
+            {/* Section 4: Export Actions */}
+            <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-white flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs flex items-center justify-center font-mono">4</span>
+                  Export Document
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Select your desired output format. All settings above will be applied immediately.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {/* PDF Card */}
+                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-rose-950/60 text-red-600 dark:text-rose-400 border border-red-100 dark:border-rose-800/80 flex items-center justify-center">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">PDF Specification</div>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handleExportPdf}
+                    disabled={exportingPdf}
+                    className={`w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingPdf ? 'opacity-75 cursor-wait' : ''}`}
+                  >
+                    {exportingPdf ? (
+                      <>
+                        <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent"></div>
+                        Generating PDF...
+                      </>
+                    ) : (
+                      <>Download PDF Document</>
+                    )}
+                  </button>
+                </div>
+
+                {/* Word DOCX Card */}
+                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-800/80 flex items-center justify-center">
+                      <FileCode className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">Word Document</div>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handleExportDocx}
+                    disabled={exportingDocx}
+                    className={`w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingDocx ? 'opacity-75 cursor-wait' : ''}`}
+                  >
+                    {exportingDocx ? (
+                      <>
+                        <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent"></div>
+                        Generating Word Document...
+                      </>
+                    ) : (
+                      <>Download Word Document (.docx)</>
+                    )}
+                  </button>
+                </div>
+
+                {/* Quick Print Card */}
+                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 flex items-center justify-center">
+                      <Printer className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">Document Print Preview</div>
+                    </div>
+                  </div>
+                  <button 
+                    onClick={handlePrintPdf}
+                    disabled={printingPdf}
+                    className={`w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${printingPdf ? 'opacity-75 cursor-wait' : ''}`}
+                  >
+                    {printingPdf ? (
+                      <>
+                        <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-slate-600 dark:border-slate-200 border-t-transparent"></div>
+                        Compiling PDF for Print...
+                      </>
+                    ) : (
+                      <>Open Print Dialog (Formal Layout)</>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        )}
+
+        {activeTab === 'RTM Matrix' && (
+          <div className="w-full bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 overflow-y-auto hide-scrollbar transition-colors">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-xl font-medium text-gray-900 dark:text-white">Requirements Traceability Matrix (RTM)</h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
+                  End-to-End mapping from Business drivers down to Software implementation.
+                </p>
+              </div>
+            </div>
+            
+            <TraceabilityMatrix 
+              projectBlocks={projectBlocks} 
+              onNavigateToSection={(sectionId) => {
+                let targetTab = null;
+                for (const key of Object.keys(projectBlocks)) {
+                  if (projectBlocks[key]?.some(b => b.id === sectionId)) {
+                    targetTab = key;
+                    break;
+                  }
+                }
+                if (targetTab) {
+                  setActiveTab(formatTabName(targetTab));
+                  setActiveSectionId(sectionId);
+                  setViewMode('editor');
+                }
+              }} 
+              onUpdateRequirementLinkage={handleUpdateRequirementLinkage}
+              onSeedHtgMatrix={handleSeedHtgMatrix}
+              onOpenHandbook={handleOpenHandbook}
+            />
+          </div>
+        )}
+
+        {reqTabs.includes(activeTab) && (
+          <>
+            {/* Left Sidebar Table of Contents */}
+            <div className="w-1/4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm p-6 overflow-y-auto hide-scrollbar flex flex-col relative transition-colors">
+              <h3 className="text-lg font-bold text-slate-800 dark:text-white mb-3 tracking-tight">
+                {activeTab === 'BusinessRS' ? 'Business Requirement Specification' : activeTab}
+              </h3>
+
+              {/* Quick Section Search Filter */}
+              <div className="relative mb-4">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={sectionSearchQuery}
+                  onChange={(e) => setSectionSearchQuery(e.target.value)}
+                  placeholder="Filter sections..."
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+                />
+                {sectionSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSectionSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-0.5 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              
+              <div className="flex-1 space-y-1 mb-12">
+                {/* Section Completion Progress Indicator */}
+                {(() => {
+                  const totalActiveSecs = processedTabBlocks.filter(b => !b.disabled).length;
+                  const doneActiveSecs = processedTabBlocks.filter(b => !b.disabled && (sectionStatusMap[b.id]?.isDone || sectionStatusMap[`${mapToBlockKey(activeTab)}:${b.id}`]?.isDone)).length;
+                  const pct = totalActiveSecs > 0 ? Math.round((doneActiveSecs / totalActiveSecs) * 100) : 0;
+                  return (
+                    <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-xl p-2.5 mb-3 shadow-2xs">
+                      <div className="flex items-center justify-between text-[11px] mb-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                        <span className="flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>Section Progress</span>
+                        </span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-bold">{doneActiveSecs}/{totalActiveSecs} Done ({pct}%)</span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-200/80 dark:bg-slate-700 rounded-full overflow-hidden">
+                        <div 
+                          className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Fixed All Requirements Tab */}
+                <div
+                  className={`group flex items-center rounded-lg transition-all cursor-pointer mb-4
+                    ${activeSectionId === 'all-requirements' ? 'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/50 shadow-sm' : 'hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'}
+                  `}
+                  onClick={() => { setActiveSectionId('all-requirements'); setViewMode('editor'); setConfirmDeleteId(null); }}
+                >
+                  <div className={`flex-1 text-left text-sm py-2.5 px-3 transition-colors ${activeSectionId === 'all-requirements' ? 'text-indigo-700 dark:text-indigo-300 font-bold' : 'text-slate-600 dark:text-slate-400 font-semibold'}`}>
+                    All Requirements
+                  </div>
+                </div>
+
+                <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 tracking-wider mb-2 uppercase px-2">Document Sections</div>
+                
+                {processedTabBlocks.filter(block => !sectionSearchQuery || block.id.toLowerCase().includes(sectionSearchQuery.toLowerCase()) || (block.displayNumber && block.displayNumber.toLowerCase().includes(sectionSearchQuery.toLowerCase())) || block.title.toLowerCase().includes(sectionSearchQuery.toLowerCase())).map(block => {
+                  const depth = block.id.split('.').length;
+                  const ml = depth === 2 ? 'ml-0' : depth === 3 ? 'ml-4' : 'ml-8';
+                  const isSelected = activeSectionId === block.id;
+                  const isPendingDelete = confirmDeleteId === block.id;
+                  const isDefault = isDefaultSection(activeTab, block.id);
+                  const isDisabled = !!block.disabled;
+                  const canEnable = canEnableSection(block);
+                  const isEditingThis = editingSectionId === block.id;
+
+                  const disabledTooltip = isDisabled ? `Disabled by: ${block.disabledBy || 'Team Member'}\nDate: ${block.disabledAt ? new Date(block.disabledAt).toLocaleString() : 'N/A'}\nReason: ${block.disabledReason || 'No reason specified'}` : '';
+
+                  if (isDisabled) {
+                    return (
+                      <div
+                        key={block.id}
+                        title={disabledTooltip}
+                        className={`group relative flex items-center rounded-lg transition-all p-1.5 ${ml} bg-slate-200/90 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 opacity-60 hover:opacity-85 select-none`}
+                      >
+                        <div className="flex-1 min-w-0 py-0.5 px-2 pointer-events-none cursor-not-allowed">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 line-through truncate">
+                              {block.id} {block.title}
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-300/90 dark:bg-slate-700 text-slate-600 dark:text-slate-300 uppercase tracking-wide shrink-0">
+                              Disabled
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Hover Popover Details */}
+                        <div className="hidden group-hover:block absolute left-4 right-4 -bottom-1 translate-y-full z-50 p-2.5 bg-slate-900 text-white rounded-xl shadow-xl border border-slate-800 text-[11px] pointer-events-none animate-in fade-in zoom-in-95 duration-150">
+                          <div className="flex items-center gap-1.5 font-bold text-amber-400 mb-1">
+                            <Ban className="w-3.5 h-3.5 shrink-0" />
+                            <span>Section Disabled</span>
+                          </div>
+                          <div className="space-y-0.5 text-slate-300">
+                            <div><strong className="text-white">By:</strong> {block.disabledBy || 'Team Member'}</div>
+                            {block.disabledAt && <div><strong className="text-white">Date:</strong> {new Date(block.disabledAt).toLocaleDateString()}</div>}
+                            <div className="mt-1 pt-1 border-t border-slate-700/80 text-amber-200 leading-snug">
+                              <strong className="text-white">Reason:</strong> {block.disabledReason || 'No reason specified'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Re-enable action if permitted */}
+                        {canEnable ? (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleEnableSection(block.id); }}
+                            title="Re-enable section"
+                            className="mr-2 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[10px] font-bold transition flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Enable
+                          </button>
+                        ) : (
+                          <span title={`Disabled by ${block.disabledBy || 'another user'}. Only they or a Project Leader can re-enable.`} className="mr-2 text-slate-400 p-1">
+                            <Lock className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={block.id}
+                      className={`group flex items-center rounded-lg transition-colors
+                        ${ml}
+                        ${isPendingDelete ? 'bg-red-50 dark:bg-red-950/40 ring-1 ring-red-300 dark:ring-red-900/60' : isSelected ? 'bg-blue-50 dark:bg-blue-900/40 border border-blue-100 dark:border-blue-800/60' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}
+                      `}
+                    >
+                      {isEditingThis ? (
+                        <div className="flex-1 flex items-center gap-1.5 py-1 px-2">
+                          <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 shrink-0">{block.displayNumber || block.id}</span>
+                          <input
+                            type="text"
+                            value={editingSectionTitle}
+                            onChange={(e) => setEditingSectionTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveRenameSection(block.id);
+                              if (e.key === 'Escape') setEditingSectionId(null);
+                            }}
+                            autoFocus
+                            className="flex-1 text-xs border border-indigo-300 dark:border-indigo-600 rounded-md px-2 py-1 outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-1 focus:ring-indigo-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveRenameSection(block.id)}
+                            className="p-1 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950 rounded cursor-pointer"
+                            title="Save title"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSectionId(null)}
+                            className="p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                            title="Cancel"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => { setActiveSectionId(block.id); setConfirmDeleteId(null); }}
+                            className={`flex-1 text-left text-sm py-2 px-3 transition-colors truncate flex items-center justify-between gap-1.5
+                              ${isSelected && !isPendingDelete ? 'text-blue-700 dark:text-blue-300 font-semibold' : isPendingDelete ? 'text-red-700 dark:text-red-400 font-medium' : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'}
+                            `}
+                            title={block.displayNumber && block.displayNumber !== block.id ? `Section ${block.displayNumber} (Original template ID: ${block.id})` : undefined}
+                          >
+                            <span className="truncate flex items-center gap-1.5">
+                              <span>{block.displayNumber || block.id} {block.title}</span>
+                              {block.displayNumber && block.displayNumber !== block.id && (
+                                <span className="text-[9px] text-slate-400 dark:text-slate-500 font-mono opacity-70">
+                                  (was {block.id})
+                                </span>
+                              )}
+                            </span>
+                            {(sectionStatusMap[block.id]?.isDone || sectionStatusMap[`${mapToBlockKey(activeTab)}:${block.id}`]?.isDone) && (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" title="Section completed" />
+                            )}
+                          </button>
+
+                          {/* Default Section: ANYONE can disable (never delete) */}
+                          {isDefault && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); handleOpenDisableModal(block); }}
+                              title="Disable section (requires reason)"
+                              className="opacity-0 group-hover:opacity-100 mr-2 p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-950 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition-all flex-shrink-0 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {/* Custom Section: Title edit in navigation list */}
+                          {!isDefault && !isPendingDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); handleStartRenameSection(block); }}
+                              title="Edit section title"
+                              className="opacity-0 group-hover:opacity-100 mr-1 p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-all flex-shrink-0 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {/* Custom Section: Delete controls — Creator or Leaders only */}
+                          {!isDefault && canDeleteSection(block) && !isPendingDelete && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); handleDeleteSection(block.id); }}
+                              title="Delete section"
+                              className="opacity-0 group-hover:opacity-100 mr-2 p-1 rounded hover:bg-red-100 dark:hover:bg-red-950 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-all flex-shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {/* Custom Section: Locked icon if user is not the creator or leader */}
+                          {!isDefault && !canDeleteSection(block) && !isPendingDelete && (
+                            <span 
+                              title={`Added by ${block.createdBy || 'another user'}. Only creator or Project Leader can delete.`} 
+                              className="opacity-0 group-hover:opacity-100 mr-2 p-1 text-slate-400 dark:text-slate-500 cursor-not-allowed"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+
+                          {/* Inline confirm when pending deletion */}
+                          {isPendingDelete && (
+                            <div className="flex items-center gap-1 mr-2 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={confirmDelete}
+                                className="text-xs px-2 py-0.5 bg-red-600 text-white rounded font-semibold hover:bg-red-700 transition cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={cancelDelete}
+                                className="text-xs px-2 py-0.5 bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200 rounded font-semibold hover:bg-gray-300 dark:hover:bg-slate-600 transition cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                    
+                {tabBlocks.length === 0 && (
+                  <p className="text-sm text-gray-400 dark:text-slate-500 italic">No sections available.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Right Side Editor Area */}
+            <div className="w-3/4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm overflow-y-auto hide-scrollbar relative transition-colors">
+               {/* Editor Action Bar */}
+               <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 p-4 flex justify-end px-6 transition-colors">
+                 <div className="bg-gray-100 dark:bg-slate-800 rounded-lg p-1 flex">
+                    <button onClick={() => setViewMode('editor')} className={`px-4 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'editor' ? 'bg-white dark:bg-slate-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'}`}>Editor</button>
+                    <button onClick={() => setViewMode('preview-section')} className={`px-4 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'preview-section' ? 'bg-white dark:bg-slate-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'}`}>Preview Section</button>
+                    <button onClick={() => setViewMode('preview-all')} className={`px-4 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'preview-all' ? 'bg-white dark:bg-slate-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'}`}>Preview All</button>
+                 </div>
+               </div>
+
+               <div className="p-0">
+                 {viewMode === 'preview-all' ? (
+                   <div className="bg-gray-100 dark:bg-slate-950 py-8 overflow-y-auto min-h-[calc(100vh-200px)]">
+                     <div className="preview-document w-[210mm] min-h-[297mm] mx-auto bg-white dark:bg-slate-900 p-[25.4mm] shadow-lg border border-gray-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 break-words whitespace-pre-wrap overflow-hidden max-w-full">
+                       <div className="space-y-10">
+                         {processedTabBlocks.filter(block => !block.disabled).map(block => {
+                           const depth = Math.min(block.id.split('.').length, 4);
+                           const Tag = `h${depth}`;
+                           const headingClasses = depth === 1 ? "text-3xl font-bold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-800 pb-2" :
+                                                  depth === 2 ? "text-2xl font-semibold text-gray-800 dark:text-slate-100 pb-1" :
+                                                  depth === 3 ? "text-xl font-medium text-gray-800 dark:text-slate-100" :
+                                                  "text-lg font-medium text-gray-800 dark:text-slate-100";
+                           return (
+                             <div key={block.id} className="space-y-4">
+                               <Tag className={headingClasses}>{block.displayNumber || block.id} {block.title}</Tag>
+                               {block.requirements && block.requirements.length > 0 && (
+                                 <table className="w-full text-xs text-left border-collapse border border-gray-300 dark:border-slate-700 mt-4 mb-4">
+                                   <thead className="bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 font-semibold">
+                                     <tr>
+                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Req ID</th>
+                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[40%]">Description</th>
+                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Priority</th>
+                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">V&V</th>
+                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Linkage</th>
+                                     </tr>
+                                   </thead>
+                                   <tbody>
+                                     {block.requirements.map((req, i) => (
+                                       <tr key={i}>
+                                         <td className="border border-gray-300 dark:border-slate-700 p-2 font-medium text-slate-800 dark:text-slate-200">{req.reqId}</td>
+                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.description}</td>
+                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.priority}</td>
+                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.vv}</td>
+                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.linkage}</td>
+                                       </tr>
+                                     ))}
+                                   </tbody>
+                                 </table>
+                               )}
+                               {block.content ? (
+                                 <div className="prose prose-sm max-w-none text-gray-800 dark:text-slate-200 dark:prose-invert" dangerouslySetInnerHTML={{ __html: block.content }} />
+                               ) : (
+                                 <p className="text-gray-400 dark:text-slate-500 italic text-sm">No content provided.</p>
+                               )}
+                             </div>
+                           );
+                         })}
+                       </div>
+                     </div>
+                   </div>
+                 ) : viewMode === 'preview-section' && activeSectionId && activeSectionId !== 'all-requirements' ? (
+                   <div className="bg-gray-100 dark:bg-slate-950 py-8 overflow-y-auto min-h-[calc(100vh-200px)]">
+                     <div className="preview-document w-[210mm] min-h-[297mm] mx-auto bg-white dark:bg-slate-900 p-[25.4mm] shadow-lg border border-gray-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 break-words whitespace-pre-wrap overflow-hidden max-w-full">
+                       {(() => {
+                         const block = processedTabBlocks.find(b => b.id === activeSectionId);
+                         if (!block || block.disabled) return null;
+                         const depth = Math.min(block.id.split('.').length, 4);
+                         const Tag = `h${depth}`;
+                         const headingClasses = depth === 1 ? "text-3xl font-bold text-gray-900 dark:text-white border-b border-gray-200 dark:border-slate-800 pb-2" :
+                                                depth === 2 ? "text-2xl font-semibold text-gray-800 dark:text-slate-100 pb-1" :
+                                                depth === 3 ? "text-xl font-medium text-gray-800 dark:text-slate-100" :
+                                                "text-lg font-medium text-gray-800 dark:text-slate-100";
+                         return (
+                           <div className="space-y-4">
+                             <Tag className={headingClasses}>{block.displayNumber || block.id} {block.title}</Tag>
+                             {block.requirements && block.requirements.length > 0 && (
+                               <table className="w-full text-xs text-left border-collapse border border-gray-300 dark:border-slate-700 mt-4 mb-4">
+                                 <thead className="bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 font-semibold">
+                                   <tr>
+                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Req ID</th>
+                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[40%]">Description</th>
+                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Priority</th>
+                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">V&V</th>
+                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Linkage</th>
+                                   </tr>
+                                 </thead>
+                                 <tbody>
+                                   {block.requirements.map((req, i) => (
+                                     <tr key={i}>
+                                       <td className="border border-gray-300 dark:border-slate-700 p-2 font-medium text-slate-800 dark:text-slate-200">{req.reqId}</td>
+                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.description}</td>
+                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.priority}</td>
+                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.vv}</td>
+                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.linkage}</td>
+                                     </tr>
+                                   ))}
+                                 </tbody>
+                               </table>
+                             )}
+                             {block.content ? (
+                               <div className="prose prose-sm max-w-none text-gray-800 dark:text-slate-200 dark:prose-invert" dangerouslySetInnerHTML={{ __html: block.content }} />
+                             ) : (
+                               <p className="text-gray-400 dark:text-slate-500 italic text-sm">No content provided.</p>
+                             )}
+                           </div>
+                         );
+                       })()}
+                     </div>
+                   </div>
+                  ) : activeSectionId === 'all-requirements' ? (
+                   <div className="flex flex-col h-full">
+                     {/* Header */}
+                     <div className="px-6 pt-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center">
+                       <div>
+                         <h2 className="text-xl font-bold text-slate-800 dark:text-white">{activeTab.replace('BusinessRS','Business').replace('StakeholderRS','Stakeholder').replace('SystemRS','System').replace('SoftwareRS','Software')} — Requirements</h2>
+                         <p className="text-slate-400 dark:text-slate-500 text-[10px] mt-0.5">Click any Section ID (e.g. 3.1) to jump to its editor. Hover rows for actions.</p>
+                       </div>
+                       <button
+                         onClick={() => setShowAddReqRow(v => !v)}
+                         className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition ${showAddReqRow ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'}`}
+                       >
+                         <Plus className="w-4 h-4" />
+                         {showAddReqRow ? 'Cancel' : 'Add Requirement'}
+                       </button>
+                     </div>
+
+                     {/* Add Requirement Form */}
+                     {showAddReqRow && (() => {
+                       const allExistingReqObjects = Object.values(projectBlocks || {}).flat().flatMap(b => (b.requirements || []).map(r => ({ reqId: r.reqId, description: r.description }))).filter(r => r.reqId);
+                       return (
+                         <div className="mx-6 mt-4 mb-2 bg-gradient-to-br from-indigo-50 to-blue-50 dark:from-indigo-950/40 dark:to-slate-900 border border-indigo-100 dark:border-indigo-900/50 rounded-2xl p-5 shadow-sm">
+                           <h3 className="text-sm font-bold text-indigo-700 dark:text-indigo-400 mb-4 flex items-center gap-2">
+                             <Plus className="w-4 h-4" /> New Requirement
+                           </h3>
+                           <div className="grid grid-cols-12 gap-4">
+                             <div className="col-span-2">
+                               <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Target Section</label>
+                               <select value={newReq.sectionId} onChange={e => setNewReq(r => ({...r, sectionId: e.target.value}))}
+                                 className="w-full border border-indigo-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400">
+                                 <option value="">Select Section</option>
+                                 {tabBlocks.map(b => <option key={b.id} value={b.id}>{b.id} {b.title}</option>)}
+                               </select>
+                             </div>
+                             <div className="col-span-4">
+                               <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Description <span className="text-red-400">*</span></label>
+                               <input value={newReq.description} onChange={e => setNewReq(r => ({...r, description: e.target.value}))}
+                                 placeholder="Describe the requirement…"
+                                 className="w-full border border-indigo-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400" />
+                             </div>
+                             <div className="col-span-2">
+                               <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Priority</label>
+                               <select value={newReq.priority} onChange={e => setNewReq(r => ({...r, priority: e.target.value}))}
+                                 className="w-full border border-indigo-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400">
+                                 <option>High</option><option>Medium</option><option>Low</option>
+                               </select>
+                             </div>
+                             <div className="col-span-2">
+                               <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">V&amp;V</label>
+                               <select value={newReq.vv} onChange={e => setNewReq(r => ({...r, vv: e.target.value}))}
+                                 className="w-full border border-indigo-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400">
+                                 <option value="">Select V&amp;V</option>
+                                 <option value="A: Inspection">A: Inspection</option>
+                                 <option value="B: Practical tests">B: Practical tests</option>
+                                 <option value="C: Measurement">C: Measurement</option>
+                                 <option value="D: Observation during operation">D: Observation during operation</option>
+                                 <option value="E: Examination of circuit diagrams">E: Examination of circuit diagrams</option>
+                                 <option value="F: Examination of software">F: Examination of software</option>
+                                 <option value="G: Review of task-based risk-assessment">G: Review of task-based risk-assessment</option>
+                                 <option value="H: Examination of layout drawings">H: Examination of layout drawings</option>
+                               </select>
+                             </div>
+                             <div className="col-span-2">
+                               <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">Linkage</label>
+                               <select value={newReq.linkage} onChange={e => setNewReq(r => ({...r, linkage: e.target.value}))}
+                                 className="w-full border border-indigo-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-indigo-300 focus:border-indigo-400">
+                                 <option value="">None (Top-Level)</option>
+                                 {allExistingReqObjects.map(r => (
+                                   <option key={r.reqId} value={r.reqId}>
+                                     {r.reqId} — {r.description ? (r.description.length > 60 ? r.description.slice(0, 60) + '...' : r.description) : 'No description'}
+                                   </option>
+                                 ))}
+                               </select>
+                             </div>
+                           </div>
+                           <div className="flex justify-end gap-2 mt-4">
+                             <button onClick={() => { setShowAddReqRow(false); setNewReq({ sectionId: '', description: '', priority: 'Medium', vv: '', linkage: '' }); }}
+                               className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 transition">
+                               Discard
+                             </button>
+                             <button onClick={handleInlineAddRequirement}
+                               className="px-5 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 transition shadow-sm">
+                               Save Requirement
+                             </button>
+                           </div>
+                         </div>
+                       );
+                     })()}
+
+                     {/* Requirements Table */}
+                     <div className="flex-1 overflow-y-auto px-6 pb-6 pt-2">
+                       <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-sm">
+                         <table className="w-full text-sm text-left">
+                           <thead>
+                             <tr className="bg-[#F4F6F8] dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider w-[100px]">Req ID</th>
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider w-[80px]">Section</th>
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Description</th>
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider w-[90px] text-center">Priority</th>
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider w-[70px]">V&amp;V</th>
+                               <th className="px-4 py-3 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider w-[100px]">Linkage</th>
+                               <th className="px-4 py-3 w-[72px]"></th>
+                             </tr>
+                           </thead>
+                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                             {(() => {
+                               const flatReqs = tabBlocks.filter(b => !b.disabled).flatMap(b =>
+                                 (b.requirements || []).map((req, ri) => ({ ...req, _sectionId: b.id, _reqIndex: ri }))
+                               );
+                               const allReqObjects = Object.values(projectBlocks || {}).flat().flatMap(b => (b.requirements || []).map(r => ({ reqId: r.reqId, description: r.description }))).filter(r => r.reqId);
+                               if (flatReqs.length === 0) return (
+                                 <tr><td colSpan="7" className="py-20 text-center text-slate-400 dark:text-slate-500 text-sm">
+                                   No requirements here yet. <span className="text-indigo-600 dark:text-indigo-400 font-bold cursor-pointer hover:underline" onClick={() => setShowAddReqRow(true)}>Add your first one</span> to get started.
+                                 </td></tr>
+                               );
+                               return flatReqs.map((req, i) => {
+                                 const isEditing = editingReq && editingReq.sectionId === req._sectionId && editingReq.reqIndex === req._reqIndex;
+                                 const otherReqObjects = allReqObjects.filter(r => r.reqId !== req.reqId);
+                                 const priorityStyle = req.priority === 'High' ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 ring-1 ring-rose-200 dark:ring-rose-800' : req.priority === 'Low' ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-200 dark:ring-emerald-800' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 ring-1 ring-amber-200 dark:ring-amber-800';
+                                 return (
+                                   <tr key={i} className={`transition-colors group ${isEditing ? 'bg-indigo-50/50 dark:bg-indigo-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'}`}>
+                                     <td className="px-4 py-3 font-bold text-indigo-600 dark:text-indigo-400 font-mono text-xs">{req.reqId}</td>
+                                     <td className="px-4 py-3">
+                                       <button onClick={() => { setActiveSectionId(req._sectionId); setViewMode('editor'); }}
+                                         className="text-[10px] text-indigo-500 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline font-bold font-mono bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded border border-indigo-100 dark:border-indigo-900">
+                                         {req._sectionId}
+                                       </button>
+                                     </td>
+                                     <td className="px-4 py-3 text-slate-700 dark:text-slate-200">
+                                       {isEditing
+                                         ? <input autoFocus className="w-full border border-indigo-300 dark:border-indigo-600 rounded-lg px-3 py-1.5 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-indigo-200 outline-none" value={editReqData.description ?? req.description} onChange={e => setEditReqData(d => ({...d, description: e.target.value}))} />
+                                         : <span className="leading-snug">{req.description || <span className="text-slate-300 dark:text-slate-600 italic">No description</span>}</span>}
+                                     </td>
+                                     <td className="px-4 py-3 text-center">
+                                       {isEditing
+                                         ? <select value={editReqData.priority ?? req.priority} onChange={e => setEditReqData(d => ({...d, priority: e.target.value}))} className="border border-indigo-300 dark:border-indigo-600 rounded-lg px-2 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none"><option>High</option><option>Medium</option><option>Low</option></select>
+                                         : <span className={`text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-full font-bold ${priorityStyle}`}>{req.priority || 'Medium'}</span>}
+                                     </td>
+                                     <td className="px-4 py-3 text-slate-500 dark:text-slate-400 text-xs">
+                                       {isEditing ? (
+                                         <select 
+                                           className="max-w-[150px] border border-indigo-300 dark:border-indigo-600 rounded-lg px-2 py-1.5 text-xs bg-white dark:bg-slate-800 outline-none font-medium text-slate-700 dark:text-slate-200" 
+                                           value={editReqData.vv ?? req.vv} 
+                                           onChange={e => setEditReqData(d => ({...d, vv: e.target.value}))}
+                                         >
+                                           <option value="">Select V&amp;V</option>
+                                           <option value="A: Inspection">A: Inspection</option>
+                                           <option value="B: Practical tests">B: Practical tests</option>
+                                           <option value="C: Measurement">C: Measurement</option>
+                                           <option value="D: Observation during operation">D: Observation during operation</option>
+                                           <option value="E: Examination of circuit diagrams">E: Examination of circuit diagrams</option>
+                                           <option value="F: Examination of software">F: Examination of software</option>
+                                           <option value="G: Review of task-based risk-assessment">G: Review of task-based risk-assessment</option>
+                                           <option value="H: Examination of layout drawings">H: Examination of layout drawings</option>
+                                           {/* Fallback for existing custom values */}
+                                           {(editReqData.vv ?? req.vv) && !['A: Inspection', 'B: Practical tests', 'C: Measurement', 'D: Observation during operation', 'E: Examination of circuit diagrams', 'F: Examination of software', 'G: Review of task-based risk-assessment', 'H: Examination of layout drawings'].includes(editReqData.vv ?? req.vv) && (
+                                             <option value={editReqData.vv ?? req.vv}>{editReqData.vv ?? req.vv}</option>
+                                           )}
+                                         </select>
+                                       ) : (req.vv || <span className="text-slate-300 dark:text-slate-600">—</span>)}
+                                     </td>
+                                     <td className="px-4 py-3">
+                                       {isEditing
+                                         ? <select className="w-full border border-indigo-300 dark:border-indigo-600 rounded-lg px-2 py-1.5 text-xs bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none" value={editReqData.linkage ?? req.linkage} onChange={e => setEditReqData(d => ({...d, linkage: e.target.value}))}>
+                                             <option value="">None (Top-Level)</option>
+                                             {otherReqObjects.map(r => (
+                                               <option key={r.reqId} value={r.reqId}>
+                                                 {r.reqId} — {r.description ? (r.description.length > 50 ? r.description.slice(0, 50) + '...' : r.description) : 'No description'}
+                                               </option>
+                                             ))}
+                                           </select>
+                                         : req.linkage ? <span className="text-xs font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">{req.linkage}</span> : <span className="text-slate-300 dark:text-slate-600 text-xs">—</span>}
+                                     </td>
+                                     <td className="px-4 py-3">
+                                       <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                         {isEditing ? (
+                                           <>
+                                             <button onClick={() => {
+                                               const updated = tabBlocks.map(bl => {
+                                                 if (bl.id === req._sectionId) {
+                                                   const reqs = [...(bl.requirements || [])];
+                                                   reqs[req._reqIndex] = { ...reqs[req._reqIndex], ...editReqData };
+                                                   return { ...bl, requirements: reqs };
+                                                 }
+                                                 return bl;
+                                               });
+                                               handleUpdateTabBlocks(updated);
+                                               setEditingReq(null);
+                                             }} className="text-xs px-2 py-1 bg-indigo-600 text-white rounded-lg font-semibold hover:bg-indigo-700">Save</button>
+                                             <button onClick={() => setEditingReq(null)} className="text-xs px-2 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-lg font-semibold hover:bg-slate-50 dark:hover:bg-slate-700">✕</button>
+                                           </>
+                                         ) : (
+                                           <>
+                                             <button onClick={() => { setEditingReq({ sectionId: req._sectionId, reqIndex: req._reqIndex }); setEditReqData({ description: req.description, priority: req.priority, vv: req.vv, linkage: req.linkage }); }} className="p-1.5 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-950 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition" title="Edit"><Edit className="w-3.5 h-3.5" /></button>
+                                             <button onClick={e => handleInlineDeleteRequirement(e, req._sectionId, req.reqId)} className="p-1.5 rounded-lg hover:bg-red-100 dark:hover:bg-red-950 text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                                           </>
+                                         )}
+                                       </div>
+                                     </td>
+                                   </tr>
+                                 );
+                               });
+                             })()}
+                           </tbody>
+                         </table>
+                       </div>
+                     </div>
+                   </div>
+                  ) : activeSectionId && tabBlocks.find(b => b.id === activeSectionId)?.disabled ? (
+                    <div className="p-12 flex flex-col items-center justify-center text-center max-w-md mx-auto my-auto space-y-4">
+                      <div className="w-14 h-14 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center shadow-xs border border-amber-100 dark:border-amber-900/50">
+                        <Ban className="w-7 h-7" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-bold text-slate-800 dark:text-white">
+                          Section {activeSectionId} is Disabled
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          This section is locked and excluded from document compilation.
+                        </p>
+                      </div>
+                      {(() => {
+                        const disBlock = tabBlocks.find(b => b.id === activeSectionId);
+                        return (
+                          <div className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-left space-y-2 text-xs">
+                            <div><span className="font-semibold text-slate-700 dark:text-slate-300">Disabled by:</span> <span className="text-slate-800 dark:text-slate-200">{disBlock?.disabledBy || 'Team Member'}</span></div>
+                            {disBlock?.disabledAt && <div><span className="font-semibold text-slate-700 dark:text-slate-300">Date:</span> <span className="text-slate-800 dark:text-slate-200">{new Date(disBlock.disabledAt).toLocaleString()}</span></div>}
+                            <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                              <span className="font-semibold text-slate-700 dark:text-slate-300">Reason:</span>
+                              <p className="mt-1 text-slate-600 dark:text-slate-300 italic bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                                &ldquo;{disBlock?.disabledReason || 'No reason provided'}&rdquo;
+                              </p>
+                            </div>
+                            {canEnableSection(disBlock) && (
+                              <div className="pt-2 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => handleEnableSection(activeSectionId)}
+                                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" /> Re-enable Section
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  ) : activeSectionId ? (
+                    <div className="p-8">
+                      <BlockEditor 
+                        blocks={processedTabBlocks} 
+                        setBlocks={handleUpdateTabBlocks}
+                        activeSectionId={activeSectionId}
+                        setActiveSectionId={setActiveSectionId}
+                        projectBlocks={projectBlocks}
+                        activeTab={activeTab}
+                        onOpenGlossaryModal={(text, type) => setGlossaryModalData({ text, type })}
+                        sectionStatusMap={sectionStatusMap}
+                        onToggleSectionStatus={handleToggleSectionStatus}
+                        onOpenHandbook={handleOpenHandbook}
+                      />
+                    </div>
+                 ) : (
+                   <div className="p-8 flex h-full items-center justify-center text-gray-400 text-sm">
+                     Please select or create a section from the sidebar.
+                   </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+        {/* Delete Impact Warning Modal */}
+        {pendingDeleteReq && (
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
+              <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-100 dark:border-rose-900/50 p-6 flex items-start gap-4">
+                <AlertTriangle className="w-10 h-10 text-rose-600 dark:text-rose-400 flex-shrink-0 bg-rose-100 dark:bg-rose-900/50 p-2 rounded-xl" />
+                <div>
+                  <h3 className="text-lg font-bold text-rose-950 dark:text-rose-200">Confirm Deletion &amp; Impact Analysis</h3>
+                  <p className="text-xs text-rose-800 dark:text-rose-400 mt-1">This deletion will affect linked downstream requirements.</p>
+                </div>
+              </div>
+              
+              <div className="p-6 space-y-4 overflow-y-auto flex-1">
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  You are about to delete requirement <span className="font-bold text-slate-800 dark:text-white font-mono">{pendingDeleteReq.reqId}</span>. 
+                  This requirement has <span className="font-bold text-rose-700 dark:text-rose-400">{impactedReqsList.length}</span> downstream linkages. 
+                  If you delete it, the linkage reference on the following requirements will be cleared:
+                </p>
+                
+                <div className="space-y-2.5 border border-rose-100 dark:border-rose-900/40 bg-rose-50/20 dark:bg-rose-950/20 p-4 rounded-xl max-h-[220px] overflow-y-auto">
+                  {impactedReqsList.map(req => (
+                    <div key={req.reqId} className="flex gap-2.5 items-start text-xs border-b border-rose-50 dark:border-rose-900/20 pb-2 last:border-0 last:pb-0">
+                      <span className="font-bold text-rose-800 dark:text-rose-300 bg-rose-100/50 dark:bg-rose-900/50 px-2 py-0.5 rounded flex-shrink-0 uppercase font-mono">{req.reqId}</span>
+                      <div className="flex-1 min-w-0">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">{getCategoryName(getCategory(req.reqId))}</p>
+                        <p className="text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">{req.description}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl flex gap-3 text-xs text-amber-800 dark:text-amber-300 leading-normal">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">Important Notice:</span> If you proceed, the application will also automatically renumber sibling requirements to keep sequencing clean, and will update all parent linkages accordingly so trace paths remain valid.
+                  </div>
+                </div>
+              </div>
+              
+              <div className="bg-slate-50 dark:bg-slate-800/80 px-6 py-4 flex justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  onClick={() => { setPendingDeleteReq(null); setImpactedReqsList([]); }}
+                  className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-sm rounded-xl transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => executeDeleteRequirement(pendingDeleteReq.sectionId, pendingDeleteReq.reqId)}
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm rounded-xl transition shadow-sm hover:shadow-rose-100 cursor-pointer"
+                >
+                  Delete Requirement
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Glossary Elicitation Popup Modal */}
+        {glossaryModalData && (() => {
+          const type = glossaryModalData.type || 'term';
+          return (
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
+                <div className="bg-indigo-600 text-white p-5 flex justify-between items-center" style={{ backgroundColor: '#4f46e5', color: '#ffffff' }}>
+                  <h3 className="font-bold text-base flex items-center gap-1.5 !text-white" style={{ color: '#ffffff' }}>
+                    ✨ Elicit Glossary Term / Reference
+                  </h3>
+                  <button 
+                    onClick={() => setGlossaryModalData(null)}
+                    className="text-white/80 hover:text-white p-1 hover:bg-indigo-700 rounded transition cursor-pointer"
+                    style={{ color: '#ffffff' }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                
+                <div className="p-6 space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Elicitation Type</label>
+                    <div className="grid grid-cols-2 gap-2 mt-1.5">
+                      {[
+                        { val: 'compliance', label: 'Compliance (1.5.1)' },
+                        { val: 'guidance', label: 'Guidance (1.5.2)' },
+                        { val: 'term', label: 'Definition (1.6)' },
+                        { val: 'acronym', label: 'Acronym (1.7)' }
+                      ].map(opt => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setGlossaryModalData(prev => ({ ...prev, type: opt.val }))}
+                          className={`p-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer text-center ${
+                            type === opt.val
+                              ? 'bg-indigo-50 dark:bg-indigo-950/80 border-indigo-400 dark:border-indigo-600 text-indigo-700 dark:text-indigo-300 font-bold'
+                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-650 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                      {type === 'compliance' ? 'Standard ID (e.g. ISO 13482)' : type === 'guidance' ? 'Guidance ID / Document' : type === 'acronym' ? 'Acronym' : 'Term / Title'}
+                    </label>
+                    <input 
+                      type="text" 
+                      id="elicited-term-key"
+                      defaultValue={glossaryModalData.text}
+                      className="w-full border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-200 dark:focus:ring-indigo-950 outline-none font-medium mt-1"
+                    />
+                  </div>
+
+                  {(type === 'compliance' || type === 'guidance') && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">Standard/Guidance Title</label>
+                      <input 
+                        type="text" 
+                        id="elicited-compliance-title"
+                        placeholder="Title or details"
+                        className="w-full border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-200 dark:focus:ring-indigo-950 outline-none mt-1"
+                      />
+                    </div>
+                  )}
+
+                  {(type !== 'compliance' && type !== 'guidance') && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                        Definition
+                      </label>
+                      <textarea 
+                        id="elicited-term-desc"
+                        placeholder="Explain or describe..."
+                        rows={3}
+                        className="w-full border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-200 dark:focus:ring-indigo-950 outline-none mt-1 resize-none"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-50 dark:bg-slate-800/80 px-6 py-4 flex justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    onClick={() => setGlossaryModalData(null)}
+                    className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-sm rounded-xl transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => {
+                      const keyInput = document.getElementById('elicited-term-key')?.value || '';
+                      const descInput = document.getElementById('elicited-term-desc')?.value || '';
+                      
+                      if (type === 'term') {
+                        const newList = [...glossaryList, { id: Date.now(), term: keyInput, definition: descInput }];
+                        handleUpdateGlossary(newList);
+                      } else if (type === 'acronym') {
+                        const newList = [...acronymsList, { id: Date.now(), acronym: keyInput, definition: descInput }];
+                        handleUpdateAcronyms(newList);
+                      } else if (type === 'compliance') {
+                        const titleInput = document.getElementById('elicited-compliance-title')?.value || '';
+                        const newList = [...complianceList, { id: Date.now(), standardId: keyInput, title: titleInput }];
+                        handleUpdateCompliance(newList);
+                      } else if (type === 'guidance') {
+                        const titleInput = document.getElementById('elicited-compliance-title')?.value || '';
+                        const newList = [...guidanceList, { id: Date.now(), guidanceId: keyInput, title: titleInput }];
+                        handleUpdateGuidance(newList);
+                      }
+                      
+                      setGlossaryModalData(null);
+                    }}
+                    className="px-5 py-2.5 !bg-indigo-600 hover:!bg-indigo-700 active:!bg-indigo-800 !text-white font-bold text-sm rounded-xl transition shadow-md hover:shadow-lg cursor-pointer flex items-center gap-1.5"
+                    style={{ backgroundColor: '#4f46e5', color: '#ffffff' }}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#4338ca'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#4f46e5'; }}
+                  >
+                    <span>✓</span> Save Definition
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* ========================================================================= */}
+      {/* HIGH-FIDELITY PRINT-ONLY CONTAINER (EXACT HTG FORMAT COMPLIANT)            */}
+      {/* ========================================================================= */}
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: ${
+              exportMarginPreset === 'narrow' ? '12.7mm' :
+              exportMarginPreset === 'moderate' ? '25.4mm 19.05mm' :
+              exportMarginPreset === 'wide' ? '25.4mm 50.8mm' :
+              '25.4mm' /* Word Normal 1.0 inch */
+            } !important;
+          }
+          #print-area, #print-area * {
+            font-family: ${
+              exportFontFamily === 'Times New Roman' ? "'Times New Roman', Times, serif" :
+              exportFontFamily === 'Arial' ? "Arial, Helvetica, sans-serif" :
+              exportFontFamily === 'Segoe UI' ? "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif" :
+              exportFontFamily === 'Georgia' ? "Georgia, 'Times New Roman', serif" :
+              "Calibri, 'Segoe UI', Arial, sans-serif"
+            } !important;
+          }
+          #print-area {
+            font-size: ${exportFontSize}pt !important;
+          }
+          #print-area h1 {
+            font-size: ${exportFontSize + 6}pt !important;
+            font-weight: 700 !important;
+          }
+          #print-area h2 {
+            font-size: ${exportFontSize + 3.5}pt !important;
+            font-weight: 700 !important;
+          }
+          #print-area h3 {
+            font-size: ${exportFontSize + 2}pt !important;
+            font-weight: 700 !important;
+          }
+          #print-area h4 {
+            font-size: ${exportFontSize + 1}pt !important;
+            font-weight: 700 !important;
+          }
+          #print-area p, #print-area li, #print-area .block-content p, #print-area .block-content li {
+            font-size: ${exportFontSize}pt !important;
+            line-height: 1.6 !important;
+          }
+          #print-area th, #print-area td {
+            font-size: ${Math.max(exportFontSize - 1.5, 8.5)}pt !important;
+          }
+        }
+      `}</style>
+      <div id="print-area" className="hidden print:block bg-white text-black font-sans leading-relaxed print:p-0">
+        {/* Cover Page */}
+        <div className="page-break flex flex-col justify-between text-center min-h-[90vh] py-12" style={{ border: '4px double #000000', padding: '40px', margin: '20px' }}>
+          <div className="my-auto space-y-6">
+            <h1 className="text-3xl font-bold tracking-tight text-black border-b-2 border-black pb-4 uppercase">
+              Humanoid-ReqSpec-Template
+            </h1>
+            <p className="text-sm italic text-gray-700">
+              (A new requirement specification template for humanoid robot systems)
+            </p>
+            <div className="h-16"></div>
+            <h2 className="text-xl font-bold uppercase tracking-wide">
+              Project Specification: {project?.name}
+            </h2>
+            <h3 className="text-lg text-gray-700">
+              Humanoid robot model: {project?.humanoidName}
+            </h3>
+            <div className="text-xs font-mono text-gray-500 mt-4">
+              Document version: {project?.docVersion || 'v1.0'} | Date: {project?.releaseDate || 'May 2026'}
+            </div>
+          </div>
+          
+          <div className="text-xs text-gray-500 mt-20">
+            <p className="font-semibold">Derived from ISO/IEC/IEEE 29148:2018 requirements standard</p>
+            <p className="mt-1">Generated by HumanoidReqSpecApp</p>
+          </div>
+        </div>
+
+        {/* 1. Project Details */}
+        {exportOptions.details && (
+          <div className="page-break mt-12 space-y-6">
+            <h2 className="text-lg font-bold border-b border-black pb-1 uppercase">1. Project Details</h2>
+            
+            <h3 className="text-sm font-bold uppercase">1.1. Document Identification Details</h3>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <tbody>
+                <tr>
+                  <td className="border border-black p-2 font-bold w-[30%]">Title of document</td>
+                  <td className="border border-black p-2">Humanoid Requirements Specification for {project?.name}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Project name</td>
+                  <td className="border border-black p-2">{project?.name || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Name of humanoid robot</td>
+                  <td className="border border-black p-2">{project?.humanoidName || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Document version number</td>
+                  <td className="border border-black p-2">{project?.docVersion || 'v1.0'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Release Date</td>
+                  <td className="border border-black p-2">{project?.releaseDate || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Name and Signature of Approvers</td>
+                  <td className="border border-black p-2">
+                    <div className="space-y-4">
+                      {parseApprovers(project?.approvers).map((a, i) => {
+                        const sigHeightClass = exportSignatureScale === 'xlarge' ? 'h-20 max-w-[280px]' : exportSignatureScale === 'normal' ? 'h-11 max-w-[160px]' : 'h-16 max-w-[220px]';
+                        const chopSizeClass = exportSignatureScale === 'xlarge' ? 'h-24 w-24' : exportSignatureScale === 'normal' ? 'h-14 w-14' : 'h-20 w-20';
+                        return (
+                          <div key={i} className="flex items-center space-x-3 py-1.5 border-b border-gray-100 last:border-0 flex-wrap gap-y-2">
+                            <span className="font-semibold text-slate-900">{a.name} ({a.role || 'Approver'})</span>
+                            <span>-</span>
+                            {(!a.signature || a.signature === 'Pending') ? (
+                              <span className="text-red-500 italic text-xs font-semibold">(Pending)</span>
+                            ) : a.signature.startsWith('data:') ? (
+                              <button
+                                type="button"
+                                title="Click to view enlarged signature"
+                                onClick={() => setPreviewZoomImage({ url: a.signature, title: `${a.name}'s Signature` })}
+                                className="cursor-zoom-in hover:opacity-90 transition bg-white border border-gray-300 p-1 rounded inline-flex items-center shadow-2xs"
+                              >
+                                <img src={a.signature} alt="Signature" className={`${sigHeightClass} object-contain inline`} />
+                              </button>
+                            ) : (
+                              <span className="font-mono text-xs">{a.signature}</span>
+                            )}
+                            {a.chop && (
+                              <button
+                                type="button"
+                                title="Click to view enlarged official seal"
+                                onClick={() => setPreviewZoomImage({ url: a.chop, title: `${a.name}'s Official Stamp` })}
+                                className="cursor-zoom-in hover:scale-105 transition inline-block ml-2"
+                              >
+                                <img src={a.chop} alt="Seal" className={`${chopSizeClass} object-contain inline`} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {parseApprovers(project?.approvers).length === 0 && '-'}
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Written by</td>
+                  <td className="border border-black p-2">{project?.writtenBy || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Date written</td>
+                  <td className="border border-black p-2">{docMeta?.dateWritten || project?.releaseDate || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Reviewed by</td>
+                  <td className="border border-black p-2">{project?.reviewedBy || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Date reviewed</td>
+                  <td className="border border-black p-2">{docMeta?.dateReviewed || project?.releaseDate || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Draft or final?</td>
+                  <td className="border border-black p-2 font-semibold uppercase">{docMeta?.docStatus || 'Draft'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Keywords</td>
+                  <td className="border border-black p-2">{project?.keywords || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Description/remark</td>
+                  <td className="border border-black p-2">{project?.description || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black p-2 font-bold">Sections that have been changed in this version</td>
+                  <td className="border border-black p-2">{docMeta?.sectionsChanged || 'None'}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* Revision History Table */}
+            <h3 className="text-sm font-bold uppercase mt-6">Document Revision History</h3>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-2 w-[15%]">Version</th>
+                  <th className="border border-black p-2 w-[45%]">Description of Changes</th>
+                  <th className="border border-black p-2 w-[15%]">Date</th>
+                  <th className="border border-black p-2 w-[15%]">Approved By</th>
+                  <th className="border border-black p-2 w-[10%]">Revised By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(() => {
+                  let revList = [];
+                  try {
+                    if (project?.revisions) revList = JSON.parse(project.revisions);
+                  } catch (e) {}
+                  if (!Array.isArray(revList) || revList.length === 0) {
+                    revList = [{
+                      version: project?.docVersion || 'v1.0',
+                      description: project?.description || 'Initial complete release of specification requirements.',
+                      date: project?.releaseDate || '-',
+                      approvedBy: parseApprovers(project?.approvers).map(a => a.name).join(', ') || 'Leadership',
+                      revisedBy: project?.writtenBy || 'Author'
+                    }];
+                  }
+                  return revList.map((rev, ri) => (
+                    <tr key={ri}>
+                      <td className="border border-black p-2 font-bold">{rev.version}</td>
+                      <td className="border border-black p-2">{rev.description}</td>
+                      <td className="border border-black p-2">{rev.date}</td>
+                      <td className="border border-black p-2">{rev.approvedBy}</td>
+                      <td className="border border-black p-2">{rev.revisedBy}</td>
+                    </tr>
+                  ));
+                })()}
+              </tbody>
+            </table>
+
+            {/* 1.2 Table of Contents, 1.3 List of Figures, 1.4 List of Tables */}
+            <div className="page-break mt-12 space-y-6">
+              <h3 className="text-sm font-bold uppercase">1.2. Table of Contents</h3>
+              <div className="text-xs space-y-1 font-mono">
+                <div>1. Project Details ..................................................... 1.1</div>
+                <div>&nbsp;&nbsp;1.2 Table of Contents ..................................... 1.2</div>
+                <div>&nbsp;&nbsp;1.3 List of Figures ....................................... 1.3</div>
+                <div>&nbsp;&nbsp;1.4 List of Tables ........................................ 1.4</div>
+                <div>&nbsp;&nbsp;1.5 References (Compliance &amp; Guidance) ................. 1.5</div>
+                <div>&nbsp;&nbsp;1.6 Terms and Definitions ................................. 1.6</div>
+                <div>&nbsp;&nbsp;1.7 Acronyms and Abbreviations ............................ 1.7</div>
+                <div>2. Requirements Traceability Matrix (RTM) .................... 2.0</div>
+                <div>3. Business Requirements Specification (BusinessRS) .......... 3.0</div>
+                <div>4. Stakeholder Requirements Specification (StakeholderRS) .... 4.0</div>
+                <div>5. System Requirements Specification (SystemRS) ............. 5.0</div>
+                <div>6. Software Requirements Specification (SoftwareRS) .......... 6.0</div>
+              </div>
+
+              <h3 className="text-sm font-bold uppercase mt-6">1.3. List of Figures</h3>
+              <div className="text-xs space-y-1">
+                {extractedFigures.length > 0 ? extractedFigures.map((f, i) => (
+                  <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
+                    <span><strong>{f.num}:</strong> {f.title}</span>
+                    <span className="text-gray-500">{f.section}</span>
+                  </div>
+                )) : (
+                  <div className="text-gray-400 italic">No figures defined in this document.</div>
+                )}
+              </div>
+
+              <h3 className="text-sm font-bold uppercase mt-6">1.4. List of Tables</h3>
+              <div className="text-xs space-y-1">
+                {extractedTables.length > 0 ? extractedTables.map((t, i) => (
+                  <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
+                    <span><strong>{t.num}:</strong> {t.title}</span>
+                    <span className="text-gray-500">&bull;</span>
+                  </div>
+                )) : (
+                  <div className="text-gray-400 italic">No tables defined in this document.</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 1.5 - 1.7 References & Glossary */}
+        {exportOptions.glossary && (
+          <div className="page-break mt-12 space-y-6">
+            {!exportOptions.details && (
+              <h2 className="text-lg font-bold border-b border-black pb-1 uppercase">1. References &amp; Glossary</h2>
+            )}
+            
+            {/* 1.5 References */}
+            <h3 className="text-sm font-bold uppercase mt-6">1.5. References</h3>
+            
+            <h4 className="text-xs font-bold uppercase mt-4">1.5.1. Compliance</h4>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-2 w-[35%]">Standard ID</th>
+                  <th className="border border-black p-2 w-[65%]">Standard Title</th>
+                </tr>
+              </thead>
+              <tbody>
+                {complianceList.map(item => (
+                  <tr key={item.id}>
+                    <td className="border border-black p-2 font-bold">{item.standardId}</td>
+                    <td className="border border-black p-2">{item.title}</td>
+                  </tr>
+                ))}
+                {complianceList.length === 0 && (
+                  <tr><td colSpan="2" className="border border-black p-2 text-center text-gray-400">No compliance references defined.</td></tr>
+                )}
+              </tbody>
+            </table>
+
+            {/* 1.5.2 Guidance */}
+            <h4 className="text-xs font-bold uppercase mt-4">1.5.2. Guidance</h4>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-2 w-[35%]">Guidance ID / Document</th>
+                  <th className="border border-black p-2 w-[65%]">Guidance Title / Source</th>
+                </tr>
+              </thead>
+              <tbody>
+                {guidanceList.map(item => (
+                  <tr key={item.id}>
+                    <td className="border border-black p-2 font-bold">{item.guidanceId}</td>
+                    <td className="border border-black p-2">{item.title}</td>
+                  </tr>
+                ))}
+                {guidanceList.length === 0 && (
+                  <tr><td colSpan="2" className="border border-black p-2 text-center text-gray-400">No guidance references defined.</td></tr>
+                )}
+              </tbody>
+            </table>
+
+            {/* 1.6 Terms and Definitions */}
+            <h3 className="text-sm font-bold uppercase mt-6">1.6. Terms and Definitions</h3>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-2 w-[30%]">Term / Keyword</th>
+                  <th className="border border-black p-2 w-[70%]">Definition / Explanation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {glossaryList.map(item => (
+                  <tr key={item.id}>
+                    <td className="border border-black p-2 font-bold">{item.term}</td>
+                    <td className="border border-black p-2">{item.definition}</td>
+                  </tr>
+                ))}
+                {glossaryList.length === 0 && (
+                  <tr><td colSpan="2" className="border border-black p-2 text-center text-gray-400">No terms defined.</td></tr>
+                )}
+              </tbody>
+            </table>
+
+            {/* 1.7 Acronyms and Abbreviations */}
+            <h3 className="text-sm font-bold uppercase mt-6">1.7. Acronyms and Abbreviations</h3>
+            <table className="w-full text-xs text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-2 w-[30%]">Acronym / Abbreviation</th>
+                  <th className="border border-black p-2 w-[70%]">Full Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                {acronymsList.map(item => (
+                  <tr key={item.id}>
+                    <td className="border border-black p-2 font-bold">{item.acronym}</td>
+                    <td className="border border-black p-2">{item.definition}</td>
+                  </tr>
+                ))}
+                {acronymsList.length === 0 && (
+                  <tr><td colSpan="2" className="border border-black p-2 text-center text-gray-400">No acronyms defined.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 2. Requirement Traceability Matrix */}
+        {exportOptions.rtm && (
+          <div className="page-break mt-12 space-y-6">
+            <h2 className="text-lg font-bold border-b border-black pb-1 uppercase">2. Requirement Traceability Matrix (RTM)</h2>
+            <p className="text-xs text-gray-700 italic">
+              Traceability matrix mapping from high-level Business Drivers (BR) to Software Requirements (SR).
+            </p>
+
+            <table className="w-full text-[9px] text-left border-collapse border border-black my-4">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black p-1 w-[8%]">BR ID</th>
+                  <th className="border border-black p-1 w-[16%]">Business Req</th>
+                  <th className="border border-black p-1 w-[8%]">UC ID</th>
+                  <th className="border border-black p-1 w-[16%]">User Req (UC)</th>
+                  <th className="border border-black p-1 w-[8%]">SYR ID</th>
+                  <th className="border border-black p-1 w-[16%]">System Req (FR)</th>
+                  <th className="border border-black p-1 w-[8%]">HR ID</th>
+                  <th className="border border-black p-1 w-[12%]">Hardware Req</th>
+                  <th className="border border-black p-1 w-[8%]">SR ID</th>
+                  <th className="border border-black p-1 w-[12%]">Software Req</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(() => {
+                  const rtmRows = [];
+                  const allReqs = [];
+                  Object.keys(projectBlocks || {}).forEach(k => {
+                    (projectBlocks[k] || []).filter(b => !b.disabled).forEach(b => {
+                      (b.requirements || []).forEach(r => {
+                        allReqs.push(r);
+                      });
+                    });
+                  });
+
+                  const brs = allReqs.filter(r => r.reqId && r.reqId.startsWith('BR_'));
+                  const strs = allReqs.filter(r => r.reqId && (r.reqId.startsWith('STR_') || r.reqId.startsWith('UC_')));
+                  const syrs = allReqs.filter(r => r.reqId && (r.reqId.startsWith('SYR_') || r.reqId.startsWith('FR_')));
+                  const hrs = allReqs.filter(r => r.reqId && r.reqId.startsWith('HR_'));
+                  const srs = allReqs.filter(r => r.reqId && (r.reqId.startsWith('SR_') || r.reqId.startsWith('SWR_')));
+
+                  brs.forEach(br => {
+                    const linkedStrs = strs.filter(str => str.linkage === br.reqId);
+                    const directSyrs = syrs.filter(syr => syr.linkage === br.reqId);
+                    
+                    if (linkedStrs.length === 0 && directSyrs.length === 0) {
+                      rtmRows.push({ br, str: null, syr: null, hr: null, sr: null });
+                      return;
+                    }
+                    
+                    linkedStrs.forEach(str => {
+                      const linkedSyrs = syrs.filter(syr => syr.linkage === str.reqId);
+                      if (linkedSyrs.length === 0) {
+                        rtmRows.push({ br, str, syr: null, hr: null, sr: null });
+                        return;
+                      }
+                      linkedSyrs.forEach(syr => {
+                        const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
+                        const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
+                        const maxL = Math.max(linkedHrs.length, linkedSrs.length, 1);
+                        for (let i = 0; i < maxL; i++) {
+                          rtmRows.push({
+                            br,
+                            str,
+                            syr,
+                            hr: linkedHrs[i] || null,
+                            sr: linkedSrs[i] || null
+                          });
+                        }
+                      });
+                    });
+
+                    directSyrs.forEach(syr => {
+                      const dummyStr = { reqId: 'Direct', description: 'Direct Trace to BR' };
+                      const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
+                      const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
+                      const maxL = Math.max(linkedHrs.length, linkedSrs.length, 1);
+                      for (let i = 0; i < maxL; i++) {
+                        rtmRows.push({
+                          br,
+                          str: dummyStr,
+                          syr,
+                          hr: linkedHrs[i] || null,
+                          sr: linkedSrs[i] || null
+                        });
+                      }
+                    });
+                  });
+
+                  if (rtmRows.length === 0) {
+                    return <tr><td colSpan="10" className="border border-black p-2 text-center text-gray-400">No traceable requirements found. Ensure linkage fields match parent requirement IDs.</td></tr>;
+                  }
+
+                  return rtmRows.map((row, idx) => (
+                    <tr key={idx}>
+                      <td className="border border-black p-1 font-bold font-mono">{row.br?.reqId || ''}</td>
+                      <td className="border border-black p-1">{row.br?.description || ''}</td>
+                      <td className="border border-black p-1 font-bold font-mono">{row.str?.reqId || ''}</td>
+                      <td className="border border-black p-1">{row.str?.description || ''}</td>
+                      <td className="border border-black p-1 font-bold font-mono">{row.syr?.reqId || ''}</td>
+                      <td className="border border-black p-1">{row.syr?.description || ''}</td>
+                      <td className="border border-black p-1 font-bold font-mono">{row.hr?.reqId || ''}</td>
+                      <td className="border border-black p-1">{row.hr?.description || ''}</td>
+                      <td className="border border-black p-1 font-bold font-mono">{row.sr?.reqId || ''}</td>
+                      <td className="border border-black p-1">{row.sr?.description || ''}</td>
+                    </tr>
+                  ));
+                })()}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Dynamic content specification sections */}
+        {[
+          { key: 'BusinessRS', title: '3. Business Requirements Specification (BusinessRS)' },
+          { key: 'StakeholderRS', title: '4. Stakeholder Requirements Specification (StakeholderRS)' },
+          { key: 'SystemRS', title: '5. System Requirements Specification (SystemRS)' },
+          { key: 'SoftwareRS', title: '6. Software Requirements Specification (SoftwareRS)' }
+        ].map(sec => {
+          const blocks = projectBlocks[sec.key] || [];
+          if (blocks.length === 0 || !exportOptions[sec.key]) return null;
+          return (
+            <div key={sec.key} className="page-break mt-12 space-y-6">
+              <h1 className="text-[16pt] font-bold border-b-2 border-black pb-1 uppercase text-black">{sec.title}</h1>
+              
+              <div className="space-y-8">
+                {blocks.filter(block => !block.disabled).map(block => {
+                  const depth = block.id.split('.').length;
+                  return (
+                    <div key={block.id} className="space-y-3">
+                      {depth === 2 ? (
+                        <h2 className="text-[13.5pt] font-bold uppercase text-black mt-6 mb-2">{block.id}. {block.title}</h2>
+                      ) : depth === 3 ? (
+                        <h3 className="text-[12pt] font-bold text-black mt-4 mb-2">{block.id}. {block.title}</h3>
+                      ) : (
+                        <h4 className="text-[11pt] font-semibold text-black mt-3 mb-1">{block.id}. {block.title}</h4>
+                      )}
+                      
+                      {block.content ? (
+                        <div className="text-[11pt] text-gray-900 leading-relaxed font-sans" dangerouslySetInnerHTML={{ __html: block.content }} />
+                      ) : (
+                        <p className="text-[10pt] text-gray-400 italic">No section details entered.</p>
+                      )}
+
+                      {block.requirements && block.requirements.length > 0 && (
+                        <table className="w-full text-[10pt] text-left border-collapse border border-black mt-3">
+                          <thead>
+                            <tr className="bg-gray-100">
+                              <th className="border border-black p-2 w-[15%] font-bold text-black">Req ID</th>
+                              <th className="border border-black p-2 w-[50%] font-bold text-black">Requirement Description</th>
+                              <th className="border border-black p-2 w-[12%] font-bold text-black">Priority</th>
+                              <th className="border border-black p-2 w-[13%] font-bold text-black">V&amp;V Method</th>
+                              <th className="border border-black p-2 w-[10%] font-bold text-black">Linkage</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {block.requirements.map((req, ri) => (
+                              <tr key={ri}>
+                                <td className="border border-black p-2 font-bold font-mono text-black">{req.reqId}</td>
+                                <td className="border border-black p-2 text-black">{req.description}</td>
+                                <td className="border border-black p-2 text-black">{req.priority}</td>
+                                <td className="border border-black p-2 text-black">{req.vv}</td>
+                                <td className="border border-black p-2 font-mono text-black">{req.linkage || 'None'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <SignatureModal
+        isOpen={isSignatureModalOpen}
+        onClose={() => {
+          setIsSignatureModalOpen(false);
+          setSelectedApproverIndex(null);
+        }}
+        onSave={handleSaveSignature}
+        approverName={parseApprovers(project?.approvers)[selectedApproverIndex]?.name}
+        approverRole={parseApprovers(project?.approvers)[selectedApproverIndex]?.role || 'Approver'}
+      />
+
+      {/* Revision History Modal */}
+      {isRevisionModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[99999] flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4">
+            <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-extrabold text-slate-800 dark:text-white flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                {editingRevisionIndex !== null ? 'Edit Revision Entry' : 'Add Revision Entry'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsRevisionModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              {/* Version Number selection with dropdown */}
+              <div className="bg-slate-50/70 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="block font-bold text-slate-700 dark:text-slate-300">Version Number</label>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                    Current base: <strong className="text-indigo-600 dark:text-indigo-400 font-bold">{currentLatestVersion}</strong>
+                  </span>
+                </div>
+
+                <select
+                  value={revisionFormData.version}
+                  onChange={(e) => setRevisionFormData(prev => ({ ...prev, version: e.target.value }))}
+                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-200 dark:focus:ring-indigo-950 transition cursor-pointer shadow-2xs"
+                >
+                  {versionOptions.map(opt => (
+                    <option key={opt.type} value={opt.version}>
+                      {opt.version} ({opt.type} increment)
+                    </option>
+                  ))}
+                  {editingRevisionIndex !== null && !versionOptions.some(o => o.version === revisionFormData.version) && (
+                    <option value={revisionFormData.version}>
+                      {revisionFormData.version} (Current Version)
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Release Date</label>
+                <input
+                  type="text"
+                  value={revisionFormData.date}
+                  onChange={e => setRevisionFormData({ ...revisionFormData, date: e.target.value })}
+                  placeholder="YYYY/MM/DD"
+                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="block font-bold text-slate-600 dark:text-slate-300">Description of Changes</label>
+                  {docMeta?.sectionsChanged && docMeta.sectionsChanged !== 'None' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = (revisionFormData.description || '').trim();
+                        const isInitial = docMeta.sectionsChanged.includes('All sections') || docMeta.sectionsChanged.includes('Initial Release');
+                        const tag = isInitial ? 'Initial Release (All sections)' : `Updated ${docMeta.sectionsChanged}`;
+                        setRevisionFormData(prev => ({
+                          ...prev,
+                          description: existing ? `${existing}; ${tag}` : tag
+                        }));
+                      }}
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Layers className="w-3 h-3" /> Insert Changed Sections
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  value={revisionFormData.description}
+                  onChange={e => setRevisionFormData({ ...revisionFormData, description: e.target.value })}
+                  placeholder="Summarize key additions, updates, or fixes in this version..."
+                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 outline-none resize-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Approved By</label>
+                  <input
+                    type="text"
+                    value={revisionFormData.approvedBy}
+                    onChange={e => setRevisionFormData({ ...revisionFormData, approvedBy: e.target.value })}
+                    placeholder="Approver name(s)"
+                    className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Revised By</label>
+                  <input
+                    type="text"
+                    value={revisionFormData.revisedBy}
+                    onChange={e => setRevisionFormData({ ...revisionFormData, revisedBy: e.target.value })}
+                    placeholder="Author name"
+                    className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsRevisionModalOpen(false)}
+                className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveRevisionModal}
+                className="px-5 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition shadow-xs cursor-pointer"
+              >
+                Save Revision
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Enlarged Signature / Stamp Modal */}
+      {previewZoomImage && (
+        <div 
+          className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-[999999] flex items-center justify-center p-4 animate-in fade-in duration-150 cursor-pointer"
+          onClick={() => setPreviewZoomImage(null)}
+        >
+          <div 
+            className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 cursor-default"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-2">
+                <Stamp className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                {previewZoomImage.title || 'Enlarged Preview'}
+              </h3>
+              <button 
+                type="button"
+                onClick={() => setPreviewZoomImage(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center p-6 bg-slate-100/70 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 min-h-[220px]">
+              <div className="bg-white p-4 rounded-2xl shadow-md border border-slate-200 flex items-center justify-center">
+                <img 
+                  src={previewZoomImage.url} 
+                  alt={previewZoomImage.title} 
+                  className="max-h-[280px] max-w-full object-contain"
+                />
+              </div>
+            </div>
+            <div className="flex justify-between items-center text-xs text-slate-500 dark:text-slate-400 pt-1">
+              <span>High-resolution view</span>
+              <button 
+                type="button"
+                onClick={() => setPreviewZoomImage(null)}
+                className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition cursor-pointer"
+              >
+                Close Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Disable Section Reason Modal */}
+      {disableModalData.open && (
+        <div 
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-[999999] flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setDisableModalData({ open: false, blockId: '', blockTitle: '' })}
+        >
+          <div 
+            className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 cursor-default"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 rounded-xl">
+                  <Ban className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-800 dark:text-white">Disable Section</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Section {disableModalData.blockId} — {disableModalData.blockTitle}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDisableModalData({ open: false, blockId: '', blockTitle: '' })}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Disabling this section keeps it in the sidebar for traceability, but locks editing and excludes it from document generation and tables/figures. Anyone can view who disabled it and why.
+              </p>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Reason for Disabling <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  value={disableReason}
+                  onChange={(e) => setDisableReason(e.target.value)}
+                  placeholder="Explain why this section is not applicable (e.g., No internal software components planned)..."
+                  rows={3}
+                  autoFocus
+                  className="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 outline-none resize-none transition"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setDisableModalData({ open: false, blockId: '', blockTitle: '' })}
+                className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!disableReason.trim()}
+                onClick={handleConfirmDisable}
+                className={`px-5 py-2 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer ${
+                  disableReason.trim()
+                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                }`}
+              >
+                <Ban className="w-3.5 h-3.5" /> Disable Section
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Entry Modal for 1.5, 1.6, 1.7 */}
+      {addEntryModal.open && createPortal(
+        <div 
+          className="fixed inset-0 z-[99999] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setAddEntryModal(prev => ({ ...prev, open: false }))}
+        >
+          <div 
+            className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col transform transition-all animate-scale-in"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setAddEntryModal(prev => ({ ...prev, open: false }));
+            }}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/60">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 border border-indigo-100 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shadow-xs">
+                  {addEntryModal.type === 'compliance' && <ShieldCheck className="w-5 h-5" />}
+                  {addEntryModal.type === 'guidance' && <BookOpen className="w-5 h-5" />}
+                  {addEntryModal.type === 'term' && <HelpCircle className="w-5 h-5" />}
+                  {addEntryModal.type === 'acronym' && <Tag className="w-5 h-5" />}
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-white">
+                    {addEntryModal.type === 'compliance' && 'Add Compliance Reference (1.5.1)'}
+                    {addEntryModal.type === 'guidance' && 'Add Guidance Document (1.5.2)'}
+                    {addEntryModal.type === 'term' && 'Add Term & Definition (1.6)'}
+                    {addEntryModal.type === 'acronym' && 'Add Acronym & Abbreviation (1.7)'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {addEntryModal.type === 'compliance' && 'Add standard, statutory regulation, or compliance document.'}
+                    {addEntryModal.type === 'guidance' && 'Add standard guidance, technical guidelines, or reference documents.'}
+                    {addEntryModal.type === 'term' && 'Define specialized terminology or domain-specific vocabulary.'}
+                    {addEntryModal.type === 'acronym' && 'Define acronyms, initialisms, and abbreviations used in this project.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddEntryModal(prev => ({ ...prev, open: false }))}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
+                  {addEntryModal.type === 'compliance' && 'Reference / Standard ID'}
+                  {addEntryModal.type === 'guidance' && 'Guidance ID / Document Code'}
+                  {addEntryModal.type === 'term' && 'Term / Keyword'}
+                  {addEntryModal.type === 'acronym' && 'Acronym / Abbreviation'}
+                  <span className="text-indigo-600 dark:text-indigo-400 ml-1">*</span>
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={addEntryModal.key}
+                  onChange={(e) => setAddEntryModal(prev => ({ ...prev, key: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      document.getElementById('add-entry-modal-value-input')?.focus();
+                    }
+                  }}
+                  placeholder={
+                    addEntryModal.type === 'compliance' ? 'e.g. ISO 13482:2014, IEEE Std 1872, or EU AI Act' :
+                    addEntryModal.type === 'guidance' ? 'e.g. HTG Spec 1.0, NIST AI RMF' :
+                    addEntryModal.type === 'term' ? 'e.g. SLAM, End-Effector, Kinematics' :
+                    'e.g. IMU, DoF, CAN, ROS'
+                  }
+                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm bg-slate-50/50 dark:bg-slate-800 text-slate-800 dark:text-white focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none font-semibold transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
+                  {addEntryModal.type === 'compliance' && 'Reference Title / Description'}
+                  {addEntryModal.type === 'guidance' && 'Guidance Title / Source'}
+                  {addEntryModal.type === 'term' && 'Definition / Explanation'}
+                  {addEntryModal.type === 'acronym' && 'Full Meaning / Definition'}
+                </label>
+                <textarea
+                  id="add-entry-modal-value-input"
+                  rows={3}
+                  value={addEntryModal.value}
+                  onChange={(e) => setAddEntryModal(prev => ({ ...prev, value: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || addEntryModal.type !== 'term')) {
+                      e.preventDefault();
+                      handleSaveAddEntryModal();
+                    }
+                  }}
+                  placeholder={
+                    addEntryModal.type === 'compliance' ? 'Robots and robotic devices — Safety requirements for personal care robots' :
+                    addEntryModal.type === 'guidance' ? 'Artificial Intelligence Risk Management Framework (NIST AI RMF 1.0)' :
+                    addEntryModal.type === 'term' ? 'Simultaneous Localization and Mapping algorithm enabling real-time spatial positioning...' :
+                    'Inertial Measurement Unit'
+                  }
+                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm bg-slate-50/50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 dark:focus:ring-indigo-950 outline-none transition resize-y min-h-[70px] whitespace-normal break-words leading-relaxed"
+                />
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                  Added entries will appear at the top of the table and can be edited inline at any time.
+                </p>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/60">
+              <button
+                type="button"
+                onClick={() => setAddEntryModal(prev => ({ ...prev, open: false }))}
+                className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl text-xs font-semibold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveAddEntryModal}
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs hover:shadow-sm flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Entry</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Template Handbook Contextual Modal */}
+      <TemplateHandbookModal 
+        isOpen={!!handbookModalSection} 
+        onClose={() => setHandbookModalSection(null)} 
+        initialSection={handbookModalSection || 'about'} 
+      />
+    </>
+  );
+}
+
+

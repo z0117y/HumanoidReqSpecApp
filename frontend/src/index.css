@@ -1,0 +1,701 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-brand-bg: #eaeef8;
+  --color-brand-card: #ffffff;
+  --color-brand-purple: #8b5cf6;
+  --color-brand-light-purple: #e2e8f0;
+  --color-brand-text: #1f2937;
+  --color-brand-input: #f1f5f9;
+}
+
+@layer base {
+  html.dark {
+    color-scheme: dark;
+    background-color: #0b0f19;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.dark body,
+  .dark body {
+    background-color: #0b0f19;
+    color: #f1f5f9;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #0f172a;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .dark h1, .dark h2, .dark h3, .dark h4, .dark h5, .dark h6 {
+    color: #f8fafc;
+  }
+}
+
+/* Developer-grade consistent typography scale */
+.text-xs {
+  font-size: 0.75rem; /* 12px */
+  line-height: 1.05rem;
+}
+
+.text-sm {
+  font-size: 0.875rem; /* 14px */
+  line-height: 1.25rem;
+}
+
+.text-base {
+  font-size: 0.9375rem; /* 15px */
+  line-height: 1.375rem;
+}
+
+.text-lg {
+  font-size: 1.0625rem; /* 17px */
+  line-height: 1.5rem;
+}
+
+.text-xl {
+  font-size: 1.25rem; /* 20px */
+  line-height: 1.75rem;
+}
+
+/* Guard against micro-text jumps (9px-11px) */
+.text-\[9px\],
+.text-\[10px\],
+.text-\[11px\] {
+  font-size: 0.75rem !important; /* 12px minimum */
+  line-height: 1.05rem !important;
+}
+
+/* Form controls typography standardization */
+input, select, textarea, button {
+  font-family: inherit;
+  font-size: 14px;
+}
+
+/* ========================================================================= */
+/* JODIT EDITOR & RICH-TEXT LIST STYLING (REVERSING TAILWIND PREFLIGHT RESET) */
+/* ========================================================================= */
+.jodit-wysiwyg,
+.block-content,
+.rich-text-content,
+.prose,
+#print-area {
+  /* Ensure standard base size for rich content */
+  font-size: 14px;
+}
+
+.jodit-wysiwyg ul,
+.block-content ul,
+.rich-text-content ul,
+.prose ul,
+#print-area ul {
+  list-style-type: disc !important;
+  padding-left: 1.75rem !important;
+  margin-top: 0.5rem !important;
+  margin-bottom: 0.5rem !important;
+}
+
+.jodit-wysiwyg ol,
+.block-content ol,
+.rich-text-content ol,
+.prose ol,
+#print-area ol {
+  list-style-type: decimal !important;
+  padding-left: 1.75rem !important;
+  margin-top: 0.5rem !important;
+  margin-bottom: 0.5rem !important;
+}
+
+/* Nested lists: bullet points inside numbered lists */
+.jodit-wysiwyg ol ul,
+.block-content ol ul,
+.rich-text-content ol ul,
+.prose ol ul,
+#print-area ol ul {
+  list-style-type: disc !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+/* Nested lists: secondary circles */
+.jodit-wysiwyg ul ul,
+.block-content ul ul,
+.rich-text-content ul ul,
+.prose ul ul,
+#print-area ul ul {
+  list-style-type: circle !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+/* Nested lists: sub-numbered lists */
+.jodit-wysiwyg ul ol,
+.block-content ul ol,
+.rich-text-content ul ol,
+.prose ul ol,
+#print-area ul ol {
+  list-style-type: decimal !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+/* Nested lists: ordered inside ordered (1 -> a -> i) */
+.jodit-wysiwyg ol ol,
+.block-content ol ol,
+.rich-text-content ol ol,
+.prose ol ol,
+#print-area ol ol {
+  list-style-type: lower-alpha !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+.jodit-wysiwyg ol ol ol,
+.block-content ol ol ol,
+.rich-text-content ol ol ol,
+.prose ol ol ol,
+#print-area ol ol ol {
+  list-style-type: lower-roman !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+/* Nested lists: 3rd level unordered bullets (square) */
+.jodit-wysiwyg ul ul ul,
+.block-content ul ul ul,
+.rich-text-content ul ul ul,
+.prose ul ul ul,
+#print-area ul ul ul {
+  list-style-type: square !important;
+  padding-left: 1.5rem !important;
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.25rem !important;
+}
+
+.jodit-wysiwyg li,
+.block-content li,
+.rich-text-content li,
+.prose li,
+#print-area li {
+  display: list-item !important;
+  margin-bottom: 0.35rem !important;
+  line-height: 1.55 !important;
+}
+
+/* Jodit WYSIWYG Dark Mode System */
+html.dark .jodit-container {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-toolbar__box {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+}
+
+html.dark .jodit-toolbar-button__button {
+  color: #cbd5e1 !important;
+}
+
+html.dark .jodit-toolbar-button__button:hover {
+  background-color: #334155 !important;
+  color: #f8fafc !important;
+}
+
+html.dark .jodit-toolbar-button_active_true .jodit-toolbar-button__button {
+  background-color: #334155 !important;
+  color: #60a5fa !important;
+}
+
+html.dark .jodit-wysiwyg {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-wysiwyg p,
+html.dark .jodit-wysiwyg span,
+html.dark .jodit-wysiwyg div,
+html.dark .jodit-wysiwyg li,
+html.dark .jodit-wysiwyg td,
+html.dark .jodit-wysiwyg th {
+  color: #f1f5f9;
+}
+
+html.dark .jodit-status-bar {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #94a3b8 !important;
+}
+
+html.dark .jodit-status-bar * {
+  color: #94a3b8 !important;
+}
+
+html.dark .jodit-popup {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.6) !important;
+}
+
+html.dark .jodit-popup * {
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-ui-input input,
+html.dark .jodit-ui-input textarea {
+  background-color: #0f172a !important;
+  border-color: #475569 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-ui-button {
+  background-color: #334155 !important;
+  color: #f1f5f9 !important;
+  border-color: #475569 !important;
+}
+
+html.dark .jodit-wysiwyg table,
+html.dark .block-content table,
+html.dark .rich-text-content table {
+  border-color: #334155 !important;
+}
+
+html.dark .jodit-wysiwyg th,
+html.dark .block-content th,
+html.dark .rich-text-content th {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+
+html.dark .jodit-wysiwyg td,
+html.dark .block-content td,
+html.dark .rich-text-content td {
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+@layer utilities {
+  .hide-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .hide-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.25);
+    border-radius: 4px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.45);
+  }
+
+  .animate-fade-in-up {
+    animation: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes fadeInUp {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+/* Print styles specifically tailored for exact replication of HTG layout */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 15mm 15mm 15mm 15mm;
+  }
+
+  html, body {
+    background: white !important;
+    color: black !important;
+    font-family: 'Inter', sans-serif !important;
+    font-size: 11pt !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Outfit', sans-serif !important;
+    color: black !important;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+
+  /* Strict descending heading typography scale for printout */
+  #print-area h1 {
+    font-size: 16pt !important;
+    font-weight: 700 !important;
+    color: black !important;
+    margin-top: 22px !important;
+    margin-bottom: 12px !important;
+    border-bottom: 2px solid black !important;
+    padding-bottom: 4px !important;
+  }
+
+  #print-area h2 {
+    font-size: 13.5pt !important;
+    font-weight: 700 !important;
+    color: black !important;
+    margin-top: 18px !important;
+    margin-bottom: 10px !important;
+  }
+
+  #print-area h3 {
+    font-size: 12pt !important;
+    font-weight: 700 !important;
+    color: #111 !important;
+    margin-top: 14px !important;
+    margin-bottom: 8px !important;
+  }
+
+  #print-area h4 {
+    font-size: 11pt !important;
+    font-weight: 700 !important;
+    color: #222 !important;
+    margin-top: 10px !important;
+    margin-bottom: 6px !important;
+  }
+
+  .no-print,
+  header,
+  nav,
+  .workspace-screen-container,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .page-break {
+    page-break-before: always !important;
+    break-before: page !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto;
+    break-inside: auto;
+  }
+
+  tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: auto;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  th, td {
+    border: 1px solid #000000 !important;
+    padding: 6px 8px !important;
+    font-size: 9.5pt !important;
+  }
+
+  th {
+    background-color: #f2f2f2 !important;
+    font-weight: bold !important;
+  }
+
+  /* Show print-area and all its children cleanly */
+  #print-area {
+    display: block !important;
+    visibility: visible !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+
+  #print-area div {
+    display: block !important;
+    visibility: visible !important;
+  }
+
+  #print-area table {
+    display: table !important;
+    visibility: visible !important;
+  }
+
+  #print-area tr {
+    display: table-row !important;
+    visibility: visible !important;
+  }
+
+  #print-area th, #print-area td {
+    display: table-cell !important;
+    visibility: visible !important;
+  }
+
+  #print-area thead {
+    display: table-header-group !important;
+    visibility: visible !important;
+  }
+
+  #print-area tbody {
+    display: table-row-group !important;
+    visibility: visible !important;
+  }
+
+  #print-area img {
+    display: inline-block !important;
+    max-width: 100% !important;
+    visibility: visible !important;
+  }
+
+  figure.diagram-figure {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    margin: 16px 0 !important;
+    text-align: center !important;
+  }
+
+  figcaption {
+    font-size: 9pt !important;
+    font-weight: bold !important;
+    margin-top: 6px !important;
+    color: #333 !important;
+  }
+}
+
+/* Dark Mode Enhancements for Jodit Editor & Media Captions */
+html.dark .jodit-container {
+  background-color: #0f172a !important;
+  border-color: #1e293b !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-toolbar__box {
+  background-color: #0f172a !important;
+  border-bottom: 1px solid #1e293b !important;
+}
+
+html.dark .jodit-toolbar-button__button {
+  color: #cbd5e1 !important;
+}
+
+html.dark .jodit-toolbar-button__button:hover {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+}
+
+html.dark .jodit-toolbar-button_active_true .jodit-toolbar-button__button {
+  background-color: #1e293b !important;
+  color: #60a5fa !important;
+}
+
+html.dark .jodit-status-bar {
+  background-color: #0f172a !important;
+  border-top: 1px solid #1e293b !important;
+  color: #94a3b8 !important;
+}
+
+html.dark .jodit-wysiwyg {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-wysiwyg p,
+html.dark .jodit-wysiwyg span,
+html.dark .jodit-wysiwyg li,
+html.dark .jodit-wysiwyg td,
+html.dark .jodit-wysiwyg th,
+html.dark .jodit-wysiwyg div {
+  color: #f1f5f9;
+}
+
+html.dark .jodit-wysiwyg table {
+  border-color: #334155 !important;
+}
+
+html.dark .jodit-wysiwyg td,
+html.dark .jodit-wysiwyg th {
+  border-color: #334155 !important;
+}
+
+html.dark .jodit-wysiwyg caption,
+html.dark .jodit-wysiwyg figcaption,
+html.dark figure figcaption,
+html.dark table caption {
+  color: #93c5fd !important;
+}
+
+html.dark .jodit-placeholder {
+  color: #64748b !important;
+}
+
+html.dark .jodit-popup,
+html.dark .jodit-dialog {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-dialog__header {
+  background-color: #0f172a !important;
+  border-bottom: 1px solid #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+html.dark .jodit-ui-form__group input,
+html.dark .jodit-ui-form__group textarea,
+html.dark .jodit-ui-form__group select {
+  background-color: #0f172a !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+/* Universal Dark Mode Table Overrides for Preview All, Preview Section, Jodit & SRS Tables */
+html.dark .prose table,
+html.dark .preview-document table,
+html.dark table.srs-table,
+html.dark .jodit-wysiwyg table {
+  background-color: transparent !important;
+  border-color: #334155 !important;
+}
+
+html.dark .prose table *,
+html.dark .preview-document table *,
+html.dark table.srs-table *,
+html.dark .jodit-wysiwyg table * {
+  border-color: #334155 !important;
+}
+
+html.dark .prose thead,
+html.dark .preview-document thead,
+html.dark table.srs-table thead,
+html.dark .jodit-wysiwyg thead,
+html.dark .prose thead tr,
+html.dark .preview-document thead tr,
+html.dark table.srs-table thead tr,
+html.dark .jodit-wysiwyg thead tr,
+html.dark .prose th,
+html.dark .preview-document th,
+html.dark table.srs-table th,
+html.dark .jodit-wysiwyg th {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+html.dark .prose th *,
+html.dark .preview-document th *,
+html.dark table.srs-table th *,
+html.dark .jodit-wysiwyg th * {
+  color: #f8fafc !important;
+}
+
+html.dark .prose tbody,
+html.dark .preview-document tbody,
+html.dark table.srs-table tbody,
+html.dark .jodit-wysiwyg tbody,
+html.dark .prose tbody tr,
+html.dark .preview-document tbody tr,
+html.dark table.srs-table tbody tr,
+html.dark .jodit-wysiwyg tbody tr,
+html.dark .prose td,
+html.dark .preview-document td,
+html.dark table.srs-table td,
+html.dark .jodit-wysiwyg td {
+  background-color: transparent !important;
+  color: #e2e8f0 !important;
+}
+
+html.dark .prose td *,
+html.dark .preview-document td *,
+html.dark table.srs-table td *,
+html.dark .jodit-wysiwyg td * {
+  color: #e2e8f0 !important;
+}
+
+/* Neutralize any inline white/light background styles (e.g. #f8fafc, #f1f5f9, #ffffff, white, rgb(248, 249, 250)) from HTML */
+html.dark .prose table [style*="background"],
+html.dark .preview-document table [style*="background"],
+html.dark table.srs-table [style*="background"],
+html.dark .jodit-wysiwyg table [style*="background"] {
+  background-color: transparent !important;
+}
+
+html.dark .prose table thead [style*="background"],
+html.dark .prose table th[style*="background"],
+html.dark .preview-document table thead [style*="background"],
+html.dark .preview-document table th[style*="background"],
+html.dark table.srs-table thead [style*="background"],
+html.dark table.srs-table th[style*="background"],
+html.dark .jodit-wysiwyg table thead [style*="background"],
+html.dark .jodit-wysiwyg table th[style*="background"] {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+/* Neutralize any inline dark font color styles (e.g. #1e293b, black, #000) that would be unreadable on dark backgrounds */
+html.dark .prose table [style*="color: #1e293b"],
+html.dark .prose table [style*="color:#1e293b"],
+html.dark .preview-document table [style*="color: #1e293b"],
+html.dark .preview-document table [style*="color:#1e293b"],
+html.dark table.srs-table [style*="color: #1e293b"],
+html.dark table.srs-table [style*="color:#1e293b"],
+html.dark .jodit-wysiwyg table [style*="color: #1e293b"],
+html.dark .jodit-wysiwyg table [style*="color:#1e293b"] {
+  color: #f8fafc !important;
+}
+
+/* Alternating subtle row shading for large tables in dark mode */
+html.dark .prose table tbody tr:nth-child(even),
+html.dark .preview-document table tbody tr:nth-child(even),
+html.dark table.srs-table tbody tr:nth-child(even) {
+  background-color: rgba(30, 41, 59, 0.35) !important;
+}
+
+/* Diagram image background in dark mode */
+html.dark figure.srs-figure img {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+}
+
+
+
+

@@ -1,0 +1,109 @@
+import React, { useMemo, useRef, useEffect } from 'react';
+import JoditEditor from 'jodit-react';
+import 'jodit/es5/jodit.min.css';
+import { useTheme } from '../context/ThemeContext';
+
+export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect }) {
+  const editor = useRef(null);
+  const wrapperRef = useRef(null);
+  const { isDark } = useTheme();
+
+  const config = useMemo(() => ({
+    readonly: false,
+    placeholder: placeholder || 'Start typing...',
+    defaultMode: '1',
+    statusbar: true,
+    showWordsCounter: true,
+    showCharsCounter: true,
+    height: 380,
+    theme: isDark ? 'dark' : 'default',
+    askBeforePasteHTML: false,
+    askBeforePasteFromWord: false,
+    uploader: {
+      insertImageAsBase64URI: true
+    },
+    buttons: [
+      'bold', 'italic', 'underline', 'strikethrough', '|',
+      'ul', 'ol', '|',
+      'outdent', 'indent', '|',
+      'font', 'fontsize', 'brush', 'paragraph', '|',
+      'table', 'link', 'image', '|',
+      'align', 'undo', 'redo', '|',
+      'hr', 'eraser', 'fullsize', 'source'
+    ]
+  }), [placeholder, isDark]);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const selection = window.getSelection();
+      if (!selection) return;
+      const text = selection.toString().trim();
+
+      if (wrapperRef.current && selection.anchorNode) {
+        const isInsideEditor = wrapperRef.current.contains(selection.anchorNode);
+        if (isInsideEditor) {
+          if (text) {
+            if (onTextSelect) onTextSelect(text);
+          } else {
+            if (onTextSelect) onTextSelect('');
+          }
+        }
+      }
+    };
+
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [onTextSelect]);
+
+  // Intercept Tab and Shift+Tab inside the editor to allow nesting and un-nesting lists easily
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Tab') {
+        const selection = window.getSelection();
+        if (!selection || !selection.anchorNode) return;
+        
+        if (!wrapper.contains(selection.anchorNode)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (e.shiftKey) {
+          document.execCommand('outdent', false, null);
+        } else {
+          document.execCommand('indent', false, null);
+        }
+
+        const wysiwygEl = wrapper.querySelector('.jodit-wysiwyg');
+        if (wysiwygEl && onChange) {
+          onChange(wysiwygEl.innerHTML);
+        }
+      }
+    };
+
+    wrapper.addEventListener('keydown', handleKeyDown, true);
+    return () => wrapper.removeEventListener('keydown', handleKeyDown, true);
+  }, [onChange]);
+
+  return (
+    <div 
+      ref={wrapperRef}
+      className="jodit-editor-wrapper border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-slate-900 focus-within:border-indigo-400 focus-within:ring-1 focus-within:ring-indigo-100 dark:focus-within:ring-indigo-900 transition-all"
+    >
+      <JoditEditor
+        key={isDark ? 'jodit-dark' : 'jodit-light'}
+        ref={editor}
+        value={value || ''}
+        config={config}
+        onBlur={(newContent) => {
+          if (onChange) {
+            onChange(newContent);
+          }
+        }}
+      />
+    </div>
+  );
+}
+

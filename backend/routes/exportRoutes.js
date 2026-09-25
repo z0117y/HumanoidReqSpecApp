@@ -1,0 +1,2447 @@
+const express = require('express');
+const router = express.Router();
+const docx = require('docx');
+const puppeteer = require('puppeteer');
+const cheerio = require('cheerio');
+const fs = require('fs');
+const path = require('path');
+
+// Helper: Microsoft Word Standard Margin Presets
+const getMarginConfig = (preset) => {
+    switch ((preset || '').toLowerCase()) {
+        case 'narrow':
+            return {
+                pdf: { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' },
+                css: '12.7mm',
+                dxa: { top: 720, bottom: 720, left: 720, right: 720 },
+                label: 'Narrow (0.5 in / 12.7 mm)'
+            };
+        case 'moderate':
+            return {
+                pdf: { top: '1in', bottom: '1in', left: '0.75in', right: '0.75in' },
+                css: '25.4mm 19.05mm',
+                dxa: { top: 1440, bottom: 1440, left: 1080, right: 1080 },
+                label: 'Moderate (Top/Bottom 1.0 in, Left/Right 0.75 in)'
+            };
+        case 'wide':
+            return {
+                pdf: { top: '1in', bottom: '1in', left: '2in', right: '2in' },
+                css: '25.4mm 50.8mm',
+                dxa: { top: 1440, bottom: 1440, left: 2880, right: 2880 },
+                label: 'Wide (Top/Bottom 1.0 in, Left/Right 2.0 in)'
+            };
+        case 'normal':
+        default:
+            return {
+                pdf: { top: '1in', bottom: '1in', left: '1in', right: '1in' },
+                css: '25.4mm',
+                dxa: { top: 1440, bottom: 1440, left: 1440, right: 1440 },
+                label: 'Normal (1.0 in / 25.4 mm)'
+            };
+    }
+};
+
+// Helper: Common Document Font Styles
+const getFontFamilyConfig = (font) => {
+    switch ((font || '').toLowerCase()) {
+        case 'times new roman':
+            return {
+                docxName: 'Times New Roman',
+                cssFamily: "'Times New Roman', Times, serif",
+                label: 'Times New Roman'
+            };
+        case 'arial':
+            return {
+                docxName: 'Arial',
+                cssFamily: "Arial, Helvetica, sans-serif",
+                label: 'Arial'
+            };
+        case 'segoe ui':
+            return {
+                docxName: 'Segoe UI',
+                cssFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
+                label: 'Segoe UI'
+            };
+        case 'georgia':
+            return {
+                docxName: 'Georgia',
+                cssFamily: "Georgia, 'Times New Roman', serif",
+                label: 'Georgia'
+            };
+        case 'calibri':
+        default:
+            return {
+                docxName: 'Calibri',
+                cssFamily: "Calibri, 'Segoe UI', Arial, sans-serif",
+                label: 'Calibri'
+            };
+    }
+};
+
+// Helper to parse approvers list for DOCX & PDF output
+const parseApprovers = (approversStr) => {
+    if (!approversStr) return [];
+    try {
+        const parsed = JSON.parse(approversStr);
+        if (Array.isArray(parsed)) {
+            return parsed.map(a => ({
+                name: a.name || 'Approver',
+                role: a.role || 'Approver',
+                signature: a.signature || 'Pending',
+                chop: a.chop || null,
+                signedAt: a.signedAt || ''
+            }));
+        }
+    } catch (e) {
+        // Plain text fallback
+        return (approversStr || "").split(', ').map(str => {
+            const match = str.match(/(.*?)\s*\((.*)\)/);
+            if (match) {
+                return {
+                    name: match[1].trim(),
+                    signature: match[2].trim()
+                };
+            }
+            return { name: str.trim(), signature: 'Pending' };
+        });
+    }
+    return [];
+};
+
+// Helper to construct RTM data rows (Only connected / traced requirement chains)
+const buildRtmData = (projectBlocks) => {
+    const allReqs = [];
+    Object.keys(projectBlocks || {}).forEach(key => {
+        const blocks = projectBlocks[key] || [];
+        blocks.forEach(b => {
+            if (b.requirements && Array.isArray(b.requirements)) {
+                b.requirements.forEach(r => {
+                    allReqs.push({ ...r, sectionId: b.id });
+                });
+            }
+        });
+    });
+
+    const getReqCategory = (r) => {
+        const id = (r.reqId || '').toUpperCase();
+        if (id.startsWith('BR_') || id.startsWith('BR')) return 'BR';
+        if (id.startsWith('STR_') || id.startsWith('STR') || id.startsWith('UC_') || id.startsWith('UC')) return 'STR';
+        if (id.startsWith('SYR_') || id.startsWith('SYR') || id.startsWith('SYS_') || id.startsWith('SYS') || id.startsWith('FR_') || id.startsWith('FR')) return 'SYR';
+        if (id.startsWith('HR_') || id.startsWith('HR')) return 'HR';
+        if (id.startsWith('SR_') || id.startsWith('SR') || id.startsWith('SWR_') || id.startsWith('SWR')) return 'SR';
+
+        const sId = String(r.sectionId || '');
+        if (sId.startsWith('3.') || sId === '3') return 'BR';
+        if (sId.startsWith('4.') || sId === '4') return 'STR';
+        if (sId.startsWith('5.') || sId === '5') {
+            if (id.includes('HR')) return 'HR';
+            return 'SYR';
+        }
+        if (sId.startsWith('6.') || sId === '6') return 'SR';
+        return 'OTHER';
+    };
+
+    const brs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'BR');
+    const strs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'STR');
+    const syrs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'SYR');
+    const hrs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'HR');
+    const srs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'SR');
+
+    const rtmData = [];
+    brs.forEach(br => {
+        const linkedStrs = strs.filter(str => str.linkage === br.reqId);
+        const directSyrs = syrs.filter(syr => syr.linkage === br.reqId);
+
+        // Exclude unlinked solitary BRs from RTM export
+        if (linkedStrs.length === 0 && directSyrs.length === 0) {
+            return;
+        }
+
+        linkedStrs.forEach(str => {
+            const linkedSyrs = syrs.filter(syr => syr.linkage === str.reqId);
+            if (linkedSyrs.length === 0) {
+                rtmData.push({ br, str, syr: null, hr: null, sr: null });
+                return;
+            }
+            linkedSyrs.forEach(syr => {
+                const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
+                const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
+                const maxLinks = Math.max(linkedHrs.length, linkedSrs.length, 1);
+                for (let i = 0; i < maxLinks; i++) {
+                    rtmData.push({
+                        br,
+                        str,
+                        syr,
+                        hr: linkedHrs[i] || null,
+                        sr: linkedSrs[i] || null
+                    });
+                }
+            });
+        });
+
+        directSyrs.forEach(syr => {
+            const dummyStr = { reqId: 'Direct', description: 'Direct Trace to BR' };
+            const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
+            const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
+            const maxLinks = Math.max(linkedHrs.length, linkedSrs.length, 1);
+            for (let i = 0; i < maxLinks; i++) {
+                rtmData.push({
+                    br,
+                    str: dummyStr,
+                    syr,
+                    hr: linkedHrs[i] || null,
+                    sr: linkedSrs[i] || null
+                });
+            }
+        });
+    });
+
+    return rtmData;
+};
+
+// =========================================================================
+// HTG Reference Specification Page Maps (from standard IEEE / HTG specification)
+// =========================================================================
+const HTG_PAGES = {
+    "1": 2, "1.1": 2, "1.2": 3, "1.3": 5, "1.4": 5, "1.5": 5, "1.5.1": 5, "1.5.2": 5, "1.6": 5, "1.7": 6,
+    "2": 7,
+    "3": 10, "3.1": 10, "3.2": 10, "3.3": 10, "3.4": 10, "3.5": 11, "3.6": 11, "3.6.1": 11, "3.6.2": 12, "3.6.3": 12, "3.6.4": 13,
+    "3.7": 14, "3.7.1": 14, "3.7.2": 17, "3.7.3": 18, "3.7.4": 18, "3.7.5": 18, "3.7.6": 19, "3.8": 19, "3.8.1": 19, "3.8.2": 20, "3.9": 23,
+    "4": 24, "4.1": 24, "4.2": 24, "4.2.1": 24, "4.2.2": 25, "4.2.3": 26, "4.2.4": 26, "4.2.5": 27, "4.3": 29, "4.4": 35, "4.4.1": 35, "4.4.2": 35, "4.4.3": 37, "4.4.4": 37, "4.4.5": 38, "4.4.6": 38,
+    "5": 40, "5.1": 40, "5.2": 40, "5.3": 40, "5.4": 40, "5.4.1": 40, "5.4.2": 41, "5.4.3": 42, "5.5": 43, "5.5.1": 43, "5.5.2": 43, "5.5.2.1": 43, "5.5.2.2": 44, "5.5.3": 44, "5.5.3.1": 44, "5.5.3.2": 45, "5.5.3.3": 46, "5.5.3.4": 48, "5.5.4": 48, "5.5.5": 50, "5.5.5.1": 50, "5.5.5.2": 51, "5.5.6": 52, "5.5.6.1": 56, "5.5.6.2": 58, "5.5.6.3": 60, "5.5.6.4": 62, "5.5.6.5": 63, "5.5.7": 64, "5.5.8": 64, "5.5.9": 65, "5.5.10": 65, "5.5.11": 65, "5.5.11.1": 65, "5.5.11.2": 66, "5.5.11.3": 66, "5.5.11.4": 67, "5.5.12": 68, "5.5.13": 68, "5.5.14": 69, "5.5.15": 69, "5.5.16": 70, "5.6": 70,
+    "6": 72, "6.1": 72, "6.2": 72, "6.3": 72, "6.4": 73, "6.4.1": 75, "6.4.2": 76, "6.4.3": 76, "6.4.4": 77, "6.4.5": 77, "6.4.6": 78, "6.4.7": 78, "6.4.8": 79, "6.4.9": 79, "6.5": 80, "6.6": 81, "6.7": 81, "6.8": 82, "6.9": 82, "6.10": 83, "6.10.1": 86, "6.10.2": 86, "6.10.3": 86, "6.10.4": 87, "6.10.5": 87, "6.10.6": 88, "6.10.7": 88, "6.10.8": 88, "6.10.9": 88,
+    "7": 89
+};
+
+const HTG_FIGURES = {
+    'Figure 3.7.1.1': 14,
+    'Figure 3.7.1.2': 15,
+    'Figure 3.7.1.3': 16,
+    'Figure 3.8.2.1': 20,
+    'Figure 3.8.2.2': 21,
+    'Figure 3.8.2.3': 22,
+    'Figure 4.2.1.1': 25,
+    'Figure 4.2.4.1': 27,
+    'Figure 4.3.2': 29,
+    'Figure 4.4.2.1': 36,
+    'Figure 4.4.2.2': 36,
+    'Figure 4.4.5.1': 38,
+    'Figure 5.4.1.1': 41,
+    'Figure 5.5.3.1': 44,
+    'Figure 5.5.5.1': 50,
+    'Figure 5.5.5.2': 51,
+    'Figure 6.4.1': 73,
+    'Figure 6.4.2': 74
+};
+
+const HTG_TABLES = {
+    'Table 1.1': 2,
+    'Table 1.2': 2,
+    'Table 1.5.1': 5,
+    'Table 1.5.2': 5,
+    'Table 1.6.1': 5,
+    'Table 1.7.1': 6,
+    'Table 2.1': 7,
+    'Table 3.5.1': 11,
+    'Table 3.6.1.1': 11,
+    'Table 3.6.2.1': 12,
+    'Table 3.6.3.1': 12,
+    'Table 3.6.4.1': 13,
+    'Table 3.7.1.1': 14,
+    'Table 3.7.2.1': 17,
+    'Table 3.7.3.1': 18,
+    'Table 3.7.4.1': 18,
+    'Table 3.7.5.1': 18,
+    'Table 3.8.1.1': 19,
+    'Table 3.9.1': 23
+};
+
+const getSectionPageNum = (secId) => {
+    if (!secId) return 1;
+    const cleanId = String(secId).trim().replace(/\.$/, '');
+    if (HTG_PAGES[cleanId]) return HTG_PAGES[cleanId];
+    const parts = cleanId.split('.');
+    for (let i = parts.length - 1; i >= 1; i--) {
+        const prefix = parts.slice(0, i).join('.');
+        if (HTG_PAGES[prefix]) return HTG_PAGES[prefix];
+    }
+    return 10;
+};
+
+const getFigurePageNum = (figNum, secId) => {
+    if (figNum && HTG_FIGURES[figNum]) return HTG_FIGURES[figNum];
+    return getSectionPageNum(secId);
+};
+
+const getTablePageNum = (tblNum, secId) => {
+    if (tblNum && HTG_TABLES[tblNum]) return HTG_TABLES[tblNum];
+    return getSectionPageNum(secId);
+};
+
+// Helper: Generate HTG-compliant Cover Document Title (RobotName - Project Name - Requirement Specification)
+const getCoverDocTitle = (project) => {
+    const robotName = (project?.humanoidName || '').trim();
+    const projName = (project?.name || '').trim();
+    if (robotName && projName) {
+        return `${robotName.toUpperCase()} - ${projName.toUpperCase()} - REQUIREMENT SPECIFICATION`;
+    } else if (projName) {
+        return `${projName.toUpperCase()} - REQUIREMENT SPECIFICATION`;
+    } else if (robotName) {
+        return `${robotName.toUpperCase()} - REQUIREMENT SPECIFICATION`;
+    }
+    return 'HUMANOID ROBOT - REQUIREMENT SPECIFICATION';
+};
+
+// Build complete hierarchical Table of Contents items with Clickable Navigation Anchors
+const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null) => {
+    const items = [];
+
+    // Cover Page (Page 1) matching HTG Standard
+    if (project) {
+        items.push({ 
+            title: getCoverDocTitle(project), 
+            page: '1', 
+            depth: 1, 
+            isMain: true, 
+            anchorId: 'sec-cover', 
+            bookmark: 'bm_sec_cover' 
+        });
+    }
+
+    // Section 1: Project Details & Front Matter
+    if (options.details) {
+        items.push({ title: '1. Project Details', page: '2', depth: 1, isMain: true, anchorId: 'sec-1', bookmark: 'bm_sec_1' });
+        items.push({ title: '1.1. Document Identification Details', page: '2', depth: 2, isMain: false, anchorId: 'sec-1-1', bookmark: 'bm_sec_1_1' });
+    }
+    items.push({ title: '1.2. Table of Contents', page: '3', depth: 2, isMain: false, anchorId: 'sec-1-2', bookmark: 'bm_sec_1_2' });
+    items.push({ title: '1.3. List of Figures', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-3', bookmark: 'bm_sec_1_3' });
+    items.push({ title: '1.4. List of Tables', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-4', bookmark: 'bm_sec_1_4' });
+
+    if (options.glossary) {
+        items.push({ title: '1.5. References', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-5', bookmark: 'bm_sec_1_5' });
+        if (complianceList && complianceList.length > 0) {
+            items.push({ title: '1.5.1. Compliance', page: '5', depth: 3, isMain: false, anchorId: 'sec-1-5-1', bookmark: 'bm_sec_1_5_1' });
+        }
+        if (guidanceList && guidanceList.length > 0) {
+            items.push({ title: '1.5.2. Guidance', page: '5', depth: 3, isMain: false, anchorId: 'sec-1-5-2', bookmark: 'bm_sec_1_5_2' });
+        }
+        items.push({ title: '1.6. Terms and Definitions', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-6', bookmark: 'bm_sec_1_6' });
+        items.push({ title: '1.7. Acronyms and Abbreviations', page: '6', depth: 2, isMain: false, anchorId: 'sec-1-7', bookmark: 'bm_sec_1_7' });
+    }
+
+    // Section 2: Requirements Traceability Matrix
+    if (options.rtm) {
+        items.push({ title: '2. Requirement Traceability Matrix (RTM)', page: '7', depth: 1, isMain: true, anchorId: 'sec-2', bookmark: 'bm_sec_2' });
+    }
+
+    // Sections 3, 4, 5, 6
+    sectionOrder.forEach(sec => {
+        if (!options[sec.key]) return;
+        const blocks = projectBlocks[sec.key] || 
+                       (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                        sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                        sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                        sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        
+        const mainPage = getSectionPageNum(String(sec.num));
+        items.push({ 
+            title: `${sec.num}. ${sec.title}`, 
+            page: String(mainPage), 
+            depth: 1, 
+            isMain: true, 
+            anchorId: `sec-${sec.num}`,
+            bookmark: `bm_sec_${sec.num}`
+        });
+
+        // Subsections with hierarchy indentation
+        blocks.forEach(b => {
+            const depth = b.id.split('.').length;
+            const pageNum = getSectionPageNum(b.id);
+            const anchorSlug = b.id.replace(/\./g, '-');
+            items.push({
+                title: `${b.id}. ${b.title}`,
+                page: String(pageNum),
+                depth: Math.min(depth, 4),
+                isMain: false,
+                anchorId: `sec-${anchorSlug}`,
+                bookmark: `bm_sec_${b.id.replace(/\./g, '_')}`
+            });
+        });
+    });
+
+    return items;
+};
+
+// Helper to extract Figures and Tables for List of Figures & List of Tables with anchors
+const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions) => {
+    const figures = [];
+    const tables = [];
+
+    // Standard Tables
+    if (exportOptions.details) {
+        tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: '2', anchorId: 'tab-1-1', bookmark: 'bm_tab_1_1' });
+        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: '2', anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
+    }
+    if (exportOptions.glossary) {
+        if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: '5', anchorId: 'tab-1-5-1', bookmark: 'bm_tab_1_5_1' });
+        if (guidanceList && guidanceList.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents', page: '5', anchorId: 'tab-1-5-2', bookmark: 'bm_tab_1_5_2' });
+        if (glossaryList && glossaryList.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions', page: '5', anchorId: 'tab-1-6-1', bookmark: 'bm_tab_1_6_1' });
+        if (acronymsList && acronymsList.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations', page: '6', anchorId: 'tab-1-7-1', bookmark: 'bm_tab_1_7_1' });
+    }
+    if (exportOptions.rtm && rtmData.length > 0) {
+        tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)', page: '7', anchorId: 'tab-2-1', bookmark: 'bm_tab_2_1' });
+    }
+
+    // Scan blocks for figures and requirement tables
+    const sectionKeys = ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
+    sectionKeys.forEach(key => {
+        if (!exportOptions[key]) return;
+        const blocks = projectBlocks[key] || 
+                       (key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                        key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                        key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                        key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        
+        blocks.forEach(b => {
+            // Check HTML content for <figure> and <img>
+            if (b.content) {
+                const $ = cheerio.load(b.content);
+                $('figure').each((idx, fig) => {
+                    const figNum = $(fig).attr('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
+                    const caption = $(fig).find('figcaption').text().replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() || $(fig).attr('data-caption') || 'Diagram';
+                    const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                    figures.push({ num: figNum, title: caption, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                });
+
+                // Catch standalone <img> tags not inside <figure>
+                $('img').each((idx, img) => {
+                    if ($(img).closest('figure').length === 0) {
+                        const alt = $(img).attr('alt') || $(img).attr('title') || 'Diagram / Image';
+                        const figNum = `Figure ${b.id}.${figures.length + 1}`;
+                        const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                        const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                        figures.push({ num: figNum, title: alt, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                    }
+                });
+
+                // Check for custom tables inside content
+                $('table').each((idx, tbl) => {
+                    const caption = $(tbl).find('caption').text().trim() || `Custom Table in ${b.title}`;
+                    const tblNum = `Table ${b.id}.${idx + 1}`;
+                    const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                    tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+                });
+            }
+
+            // Requirements Table for this block
+            if (b.requirements && b.requirements.length > 0) {
+                const reqTblNum = `Table ${b.id}.1`;
+                const tblSlug = reqTblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                const tblBm = 'bm_tab_' + reqTblNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                tables.push({ num: reqTblNum, title: `Requirements for ${b.title}`, sectionId: b.id, page: String(getTablePageNum(reqTblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+            }
+        });
+    });
+
+    return { figures, tables };
+};
+
+// =========================================================================
+// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE MATCHING HTG SPECIFICATION)
+// =========================================================================
+router.post('/pdf', async (req, res) => {
+    let browser = null;
+    try {
+        const { 
+            project, 
+            projectBlocks, 
+            glossaryList, 
+            acronymsList, 
+            complianceList, 
+            guidanceList, 
+            revisionHistory, 
+            exportOptions,
+            marginPreset,
+            fontSize,
+            fontFamily,
+            signatureScale
+        } = req.body;
+        if (!project) return res.status(400).json({ error: 'Project data is required.' });
+
+        const options = exportOptions || {
+            details: true,
+            glossary: true,
+            rtm: true,
+            BusinessRS: true,
+            StakeholderRS: true,
+            SystemRS: true,
+            SoftwareRS: true
+        };
+
+        const marginConfig = getMarginConfig(marginPreset || req.body.pageSettings?.marginPreset);
+        const fontConfig = getFontFamilyConfig(fontFamily || req.body.pageSettings?.fontFamily);
+        const numFontSize = Number(fontSize || req.body.pageSettings?.fontSize) || 11;
+
+        // Dynamic signature & chop sizing (default: 'large')
+        const sigScale = (signatureScale || 'large').toLowerCase();
+        let sigH = 65;
+        let sigMaxW = 240;
+        let chopS = 85;
+        if (sigScale === 'xlarge') {
+            sigH = 85;
+            sigMaxW = 320;
+            chopS = 110;
+        } else if (sigScale === 'normal' || sigScale === 'standard') {
+            sigH = 45;
+            sigMaxW = 180;
+            chopS = 60;
+        }
+
+        // Filter out internal metadata keys (e.g. __SECTION_STATUS__, __DISABLED_SECTIONS__) from public tables
+        const cleanComplianceList = (complianceList || []).filter(c => {
+            const k = c?.standardId || c?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanGuidanceList = (guidanceList || []).filter(g => {
+            const k = g?.guidanceId || g?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanGlossaryList = (glossaryList || []).filter(g => {
+            const k = g?.term || g?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanAcronymsList = (acronymsList || []).filter(a => {
+            const k = a?.acronym || a?.key || '';
+            return k && !k.startsWith('__');
+        });
+
+        const approvers = parseApprovers(project.approvers);
+        const rtmData = buildRtmData(projectBlocks);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options);
+
+        // Sections configuration
+        const sectionOrder = [
+            { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
+            { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+            { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
+            { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+        ];
+
+        // Build HTML template
+        let html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${project.name || 'SRS Document'}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: ${marginConfig.css};
+      @bottom-right {
+        content: counter(page);
+      }
+    }
+    @page rtm-landscape {
+      size: A4 landscape;
+      margin: 10mm 12mm;
+      @bottom-right {
+        content: counter(page);
+      }
+    }
+    .rtm-landscape-page {
+      page: rtm-landscape;
+      page-break-before: always;
+      page-break-after: always;
+      width: 100%;
+    }
+    body {
+      font-family: ${fontConfig.cssFamily};
+      color: #1e293b;
+      line-height: 1.6;
+      font-size: ${numFontSize}pt;
+      margin: 0;
+      padding: 0;
+    }
+    p, li, .block-content, .block-content p, .block-content li, .block-content div:not([class*="table"]):not([class*="toc"]):not([class*="caption"]) {
+      font-size: ${numFontSize}pt;
+      line-height: 1.6;
+    }
+    .page-break {
+      page-break-before: always;
+      clear: both;
+    }
+    .avoid-break {
+      page-break-inside: avoid;
+    }
+    h1 {
+      font-size: ${numFontSize + 6}pt;
+      color: #0f172a;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 5px;
+      margin-top: 22px;
+      margin-bottom: 14px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    h2 {
+      font-size: ${numFontSize + 3.5}pt;
+      color: #1e293b;
+      margin-top: 18px;
+      margin-bottom: 10px;
+      font-weight: 700;
+    }
+    h3 {
+      font-size: ${numFontSize + 2}pt;
+      color: #334155;
+      margin-top: 14px;
+      margin-bottom: 8px;
+      font-weight: 700;
+    }
+    h4 {
+      font-size: ${numFontSize + 1}pt;
+      color: #475569;
+      margin-top: 10px;
+      margin-bottom: 6px;
+      font-weight: 700;
+    }
+    ul, ol {
+      margin: 8px 0 8px 24px;
+      padding-left: 8px;
+    }
+    ul { list-style-type: disc; }
+    ol { list-style-type: decimal; }
+    ol ul, ul ul { list-style-type: disc; margin-top: 4px; margin-bottom: 4px; }
+    li { margin-bottom: 4px; display: list-item; }
+    p {
+      margin: 0 0 10px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 18px 0;
+      font-size: ${Math.max(numFontSize - 1.5, 8.5)}pt;
+      page-break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #94a3b8;
+      padding: 6px 8px;
+      vertical-align: top;
+      text-align: left;
+    }
+    th {
+      background-color: #f1f5f9;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .table-caption {
+      font-style: italic;
+      font-size: 9pt;
+      font-weight: 600;
+      color: #475569;
+      margin-bottom: 4px;
+    }
+    figure, figure.diagram-figure, figure.srs-figure {
+      text-align: center;
+      margin: 18px auto;
+      page-break-inside: avoid;
+    }
+    figure img, figure.diagram-figure img, figure.srs-figure img {
+      max-width: 95%;
+      max-height: 480px;
+      height: auto;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 4px;
+      background: #fff;
+      margin: 0 auto;
+      display: block;
+    }
+    figcaption {
+      margin-top: 8px;
+      font-size: 9.5pt;
+      font-weight: 700;
+      font-style: italic;
+      color: #334155;
+      text-align: center;
+    }
+    .toc-item {
+      padding: 3.5px 0;
+      font-size: 9.5pt;
+      line-height: 1.4;
+    }
+    .toc-link {
+      text-decoration: none;
+      color: inherit;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      width: 100%;
+    }
+    .toc-link:hover {
+      color: #1d4ed8;
+    }
+    .toc-title {
+      color: #0f172a;
+      font-weight: 500;
+      max-width: 82%;
+    }
+    .toc-leader {
+      flex-grow: 1;
+      border-bottom: 1px dotted #94a3b8;
+      margin: 0 8px;
+      min-width: 15px;
+    }
+    .toc-page {
+      font-weight: 700;
+      color: #0f172a;
+      text-align: right;
+      min-width: 32px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    /* HTG Landscape RTM Metadata and 17-column Table */
+    .rtm-meta-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 10px;
+      font-size: 7pt;
+      page-break-inside: avoid;
+    }
+    .rtm-meta-table th, .rtm-meta-table td {
+      border: 1px solid #64748b;
+      padding: 2.5px 6px;
+      line-height: 1.3;
+    }
+    .rtm-meta-title {
+      background-color: #e2e8f0;
+      text-align: center;
+      font-weight: 800;
+      font-size: 8.5pt;
+      color: #0f172a;
+      letter-spacing: 0.5px;
+    }
+    .rtm-htg-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 6.8pt;
+      line-height: 1.25;
+      table-layout: fixed;
+    }
+    .rtm-htg-table th {
+      background-color: #f1f5f9;
+      color: #0f172a;
+      border: 1px solid #64748b;
+      padding: 4px 3px;
+      font-weight: 700;
+      text-align: left;
+      vertical-align: middle;
+      font-size: 6.8pt;
+    }
+    .rtm-htg-table td {
+      border: 1px solid #94a3b8;
+      padding: 3px 3px;
+      vertical-align: top;
+      word-break: break-word;
+      font-size: 6.8pt;
+    }
+    .rtm-htg-table tr {
+      page-break-inside: avoid;
+    }
+    .cover-container {
+      height: 90vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      text-align: center;
+      padding: 40px 20px;
+    }
+    .cover-title {
+      font-size: 26pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin-bottom: 8px;
+      line-height: 1.2;
+    }
+    .cover-subtitle {
+      font-size: 14pt;
+      color: #475569;
+      margin-bottom: 40px;
+    }
+    .cover-box {
+      border: 2px solid #0f172a;
+      border-radius: 8px;
+      padding: 24px;
+      margin: 0 auto;
+      max-width: 480px;
+      background: #fafafa;
+      text-align: left;
+    }
+    .cover-row {
+      display: flex;
+      margin-bottom: 10px;
+      font-size: 11pt;
+    }
+    .cover-label {
+      width: 160px;
+      font-weight: 700;
+      color: #334155;
+    }
+    .cover-val {
+      flex: 1;
+      color: #0f172a;
+      font-weight: 500;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- COVER PAGE (HTG Standard: Just the Title centered on Page 1) -->
+  <div class="cover-container" id="sec-cover" style="min-height: 82vh; max-height: 86vh; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 40px 20px; box-sizing: border-box; page-break-after: always; page-break-inside: avoid;">
+    <div class="cover-title" style="font-size: 24pt; font-weight: 800; color: #0f172a; margin: 0 auto; line-height: 1.4; text-transform: uppercase; letter-spacing: 0.8px; max-width: 750px;">
+      ${getCoverDocTitle(project)}
+    </div>
+  </div>
+`;
+
+        // 1. Project Details
+        if (options.details) {
+            const dateWritten = project.dateWritten || project.releaseDate || '-';
+            const dateReviewed = project.dateReviewed || (approvers.some(a => a.signature && a.signature !== 'Pending') ? project.releaseDate : '-');
+            const docStatus = project.docStatus || (approvers.length > 0 && approvers.every(a => a.signature && a.signature !== 'Pending') ? 'Final' : 'Draft');
+            const sectionsChanged = project.sectionsChanged || 'Section 3.6.1, Section 3.8.2';
+
+            const revHistory = (revisionHistory && revisionHistory.length > 0) ? revisionHistory : [
+              {
+                version: project.docVersion || 'v1.0',
+                description: project.description || 'Initial complete release of specification requirements.',
+                date: project.releaseDate || '-',
+                approvedBy: approvers.map(a => a.name).join(', ') || 'Leadership',
+                revisedBy: project.writtenBy || 'Author'
+              }
+            ];
+
+            html += `
+  <h1 id="sec-1">1. Project Details</h1>
+  <h2 id="sec-1-1">1.1. Document Identification Details</h2>
+  <div class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</div>
+  <table>
+    <tbody>
+      <tr><th style="width: 32%;">Title of document</th><td>Humanoid Requirements Specification for ${project.name}</td></tr>
+      <tr><th>Project name</th><td>${project.name || '-'}</td></tr>
+      <tr><th>Name of humanoid robot</th><td>${project.humanoidName || '-'}</td></tr>
+      <tr><th>Document version number</th><td>${project.docVersion || 'v1.0'}</td></tr>
+      <tr><th>Release Date</th><td>${project.releaseDate || '-'}</td></tr>
+      <tr>
+        <th>Name and Signature of Approvers</th>
+        <td>
+          ${approvers.length > 0 ? approvers.map(a => `
+            <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px dotted #e2e8f0; padding: 8px 0; margin-bottom: 6px;">
+              <div>
+                <div style="font-weight: 700; color: #0f172a; font-size: 10pt;">${a.name}</div>
+                <div style="font-size: 8.5pt; color: #64748b; margin-top: 2px;">${a.role || 'Approver'}${a.signedAt ? ` &bull; Date: ${a.signedAt}` : ''}</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 14px;">
+                ${a.signature && a.signature.startsWith('data:') 
+                  ? `<div style="background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 8px; display: inline-flex; align-items: center;">
+                       <img src="${a.signature}" alt="Signature" style="height: ${sigH}px; max-width: ${sigMaxW}px; object-fit: contain; display: block;" />
+                     </div>` 
+                  : `<span style="color: ${a.signature && a.signature !== 'Pending' ? '#059669' : '#dc2626'}; font-style: italic; font-size: 9.5pt; font-weight: 600;">(${a.signature || 'Pending'})</span>`}
+                ${a.chop && a.chop.startsWith('data:')
+                  ? `<div style="position: relative; display: inline-flex; align-items: center;">
+                       <img src="${a.chop}" alt="Official Seal" style="height: ${chopS}px; width: ${chopS}px; object-fit: contain; display: block;" />
+                     </div>`
+                  : ''}
+              </div>
+            </div>
+          `).join('') : '-'}
+        </td>
+      </tr>
+      <tr><th>Written by</th><td>${project.writtenBy || '-'}</td></tr>
+      <tr><th>Date written</th><td>${dateWritten}</td></tr>
+      <tr><th>Reviewed by</th><td>${project.reviewedBy || '-'}</td></tr>
+      <tr><th>Date reviewed</th><td>${dateReviewed}</td></tr>
+      <tr><th>Draft or final?</th><td><span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-weight: bold; font-size: 8.5pt; text-transform: uppercase; ${docStatus.toLowerCase() === 'final' ? 'background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0;' : 'background: #fffbeb; color: #b45309; border: 1px solid #fde68a;'}">${docStatus}</span></td></tr>
+      <tr><th>Keywords</th><td>${project.keywords || '-'}</td></tr>
+      <tr><th>Description / Remark</th><td>${project.description || '-'}</td></tr>
+      <tr><th>Sections that have been changed in this version</th><td>${sectionsChanged}</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Revision History</h2>
+  <div class="table-caption" id="tab-1-2">Table 1.2: Document Revision History</div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 12%;">Version</th>
+        <th style="width: 44%;">Description of Changes</th>
+        <th style="width: 14%;">Date</th>
+        <th style="width: 16%;">Approved By</th>
+        <th style="width: 14%;">Revised By</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${revHistory.map(r => `
+        <tr>
+          <td style="font-weight: 700; color: #0f172a;">${r.version || '-'}</td>
+          <td>${r.description || '-'}</td>
+          <td>${r.date || '-'}</td>
+          <td>${r.approvedBy || '-'}</td>
+          <td>${r.revisedBy || '-'}</td>
+        </tr>
+      `).join('')}
+    </tbody>
+  </table>
+`;
+        }
+
+        // 1.2 Table of Contents, 1.3 List of Figures, 1.4 List of Tables
+        const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
+
+        html += `
+  <div class="page-break"></div>
+  <h2 id="sec-1-2">1.2. Table of Contents</h2>
+  <div style="margin-bottom: 28px;">
+    ${tocItems.map(item => `
+      <div class="toc-item ${item.isMain ? 'toc-main' : ''}">
+        <a href="#${item.anchorId}" class="toc-link">
+          <span class="toc-title" style="padding-left: ${(item.depth - 1) * 14}px; ${item.isMain ? 'font-weight: 700; color: #0f172a;' : 'font-weight: 400; color: #334155;'}">
+            ${item.title}
+          </span>
+          <span class="toc-leader"></span>
+          <span class="toc-page">${item.page}</span>
+        </a>
+      </div>
+    `).join('')}
+  </div>
+
+  <h2 id="sec-1-3">1.3. List of Figures</h2>
+  <div style="margin-bottom: 28px;">
+    ${figures.length > 0 ? figures.map(f => `
+      <div class="toc-item">
+        <a href="#${f.anchorId}" class="toc-link">
+          <span class="toc-title"><strong>${f.num}:</strong> ${f.title}</span>
+          <span class="toc-leader"></span>
+          <span class="toc-page">${f.page || f.section}</span>
+        </a>
+      </div>
+    `).join('') : '<p style="color: #64748b; font-style: italic;">No figures defined in this document.</p>'}
+  </div>
+
+  <h2 id="sec-1-4">1.4. List of Tables</h2>
+  <div style="margin-bottom: 28px;">
+    ${tables.length > 0 ? tables.map(t => `
+      <div class="toc-item">
+        <a href="#${t.anchorId}" class="toc-link">
+          <span class="toc-title"><strong>${t.num}:</strong> ${t.title}</span>
+          <span class="toc-leader"></span>
+          <span class="toc-page">${t.page || '2'}</span>
+        </a>
+      </div>
+    `).join('') : '<p style="color: #64748b; font-style: italic;">No tables defined.</p>'}
+  </div>
+`;
+
+        // 1.5 - 1.7 References, Glossary, Acronyms
+        if (options.glossary) {
+            html += `
+  <div class="page-break"></div>
+  <h2 id="sec-1-5">1.5. References</h2>
+  <h3 id="sec-1-5-1">1.5.1. Compliance</h3>
+  <div class="table-caption" id="tab-1-5-1">Table 1.5.1: Compliance Standards</div>
+  <table>
+    <thead><tr><th style="width: 35%;">Standard ID</th><th style="width: 65%;">Title / Scope</th></tr></thead>
+    <tbody>
+      ${cleanComplianceList && cleanComplianceList.length > 0 ? cleanComplianceList.map(c => `
+        <tr><td><strong>${c.standardId || ''}</strong></td><td>${c.title || ''}</td></tr>
+      `).join('') : '<tr><td colspan="2" style="color: #64748b; font-style: italic;">No compliance standards defined.</td></tr>'}
+    </tbody>
+  </table>
+
+  <h3 id="sec-1-5-2">1.5.2. Guidance</h3>
+  <div class="table-caption" id="tab-1-5-2">Table 1.5.2: Guidance Documents</div>
+  <table>
+    <thead><tr><th style="width: 35%;">Guidance ID / Document</th><th style="width: 65%;">Title / Source</th></tr></thead>
+    <tbody>
+      ${cleanGuidanceList && cleanGuidanceList.length > 0 ? cleanGuidanceList.map(g => `
+        <tr><td><strong>${g.guidanceId || ''}</strong></td><td>${g.title || ''}</td></tr>
+      `).join('') : '<tr><td colspan="2" style="color: #64748b; font-style: italic;">No guidance references defined.</td></tr>'}
+    </tbody>
+  </table>
+
+  <h2 id="sec-1-6">1.6. Terms and Definitions</h2>
+  <div class="table-caption" id="tab-1-6-1">Table 1.6.1: Terms and Definitions</div>
+  <table>
+    <thead><tr><th style="width: 30%;">Term</th><th style="width: 70%;">Definition</th></tr></thead>
+    <tbody>
+      ${cleanGlossaryList && cleanGlossaryList.length > 0 ? cleanGlossaryList.map(item => `
+        <tr><td><strong>${item.term || ''}</strong></td><td>${item.definition || ''}</td></tr>
+      `).join('') : '<tr><td colspan="2" style="color: #64748b; font-style: italic;">No glossary terms defined.</td></tr>'}
+    </tbody>
+  </table>
+
+  <h2 id="sec-1-7">1.7. Acronyms and Abbreviations</h2>
+  <div class="table-caption" id="tab-1-7-1">Table 1.7.1: Acronyms and Abbreviations</div>
+  <table>
+    <thead><tr><th style="width: 30%;">Acronym</th><th style="width: 70%;">Full Definition</th></tr></thead>
+    <tbody>
+      ${cleanAcronymsList && cleanAcronymsList.length > 0 ? cleanAcronymsList.map(item => `
+        <tr><td><strong>${item.acronym || ''}</strong></td><td>${item.definition || ''}</td></tr>
+      `).join('') : '<tr><td colspan="2" style="color: #64748b; font-style: italic;">No acronyms defined.</td></tr>'}
+    </tbody>
+  </table>
+`;
+        }
+
+        // 2. Requirement Traceability Matrix (RTM) - HTG Specification Landscape Format
+        if (options.rtm) {
+            const dateWritten = project.dateWritten || project.releaseDate || '-';
+            const dateReviewed = project.dateReviewed || '-';
+
+            html += `
+  <div class="rtm-landscape-page" id="sec-2">
+    <h1 style="margin-top: 0; margin-bottom: 6px; font-size: 14pt;">2. Requirement Traceability Matrix (RTM)</h1>
+    <p style="font-size: 8pt; margin-bottom: 8px; line-height: 1.35;">The RTM table below shows the traceability between the business requirements, stakeholder/user requirements, system requirements, hardware requirements and software requirements. The traceability ensures that all relevant requirements are aligned. The RTM table also shows the verification and validation (V&amp;V) method that will be used to ensure that each requirement will be met.</p>
+    
+    <!-- HTG Metadata Header Block -->
+    <table class="rtm-meta-table">
+      <thead>
+        <tr>
+          <th colspan="4" class="rtm-meta-title">REQUIREMENTS TRACEABILITY MATRIX</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="width: 16%; font-weight: bold; background-color: #f8fafc;">Project name:</td>
+          <td style="width: 34%;">${project.name || '-'}</td>
+          <td style="width: 16%; font-weight: bold; background-color: #f8fafc;">Written by:</td>
+          <td style="width: 34%;">${project.writtenBy || '-'}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: bold; background-color: #f8fafc;">Name of humanoid robot:</td>
+          <td>${project.humanoidName || '-'}</td>
+          <td style="font-weight: bold; background-color: #f8fafc;">Date written:</td>
+          <td>${dateWritten}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: bold; background-color: #f8fafc;">Document version number:</td>
+          <td>${project.docVersion || 'v1.0'}</td>
+          <td style="font-weight: bold; background-color: #f8fafc;">Reviewed by:</td>
+          <td>${project.reviewedBy || '-'}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: bold; background-color: #f8fafc;">Release Date:</td>
+          <td>${project.releaseDate || '-'}</td>
+          <td style="font-weight: bold; background-color: #f8fafc;">Date reviewed:</td>
+          <td>${dateReviewed}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="table-caption" id="tab-2-1" style="font-size: 8pt; margin-bottom: 4px;">Table 2.1: Requirements Traceability Matrix</div>
+    
+    <!-- HTG 17-Column Table -->
+    <table class="rtm-htg-table">
+      <thead>
+        <tr>
+          <th style="width: 4.5%;">BR_ID</th>
+          <th style="width: 10.5%;">BR</th>
+          <th style="width: 4.5%;">Priority</th>
+          <th style="width: 5.5%;">V&amp;V</th>
+          <th style="width: 4.5%;">UC_ID</th>
+          <th style="width: 6.5%;">Stakeholder</th>
+          <th style="width: 10.5%;">UC</th>
+          <th style="width: 5.5%;">V&amp;V</th>
+          <th style="width: 4.5%;">FR_ID</th>
+          <th style="width: 11%;">FR</th>
+          <th style="width: 5.5%;">V&amp;V</th>
+          <th style="width: 4.5%;">HR_ID</th>
+          <th style="width: 10.5%;">HR</th>
+          <th style="width: 5%;">V&amp;V</th>
+          <th style="width: 4.5%;">SR_ID</th>
+          <th style="width: 10.5%;">SR</th>
+          <th style="width: 5%;">V&amp;V</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rtmData.length > 0 ? rtmData.map(row => {
+          const strDesc = (row.str?.description || '-').replace(/\(.*?\)/, '').trim();
+          const strStakeholder = row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists';
+
+          return `
+          <tr>
+            <!-- BR -->
+            <td style="font-weight: bold; color: #1e3a8a;">${row.br?.reqId || '-'}</td>
+            <td>${row.br?.description || '-'}</td>
+            <td style="text-align: center; font-weight: 600;">${row.br?.priority || 'High'}</td>
+            <td>${row.br?.vv || row.br?.v_and_v || 'User acceptance'}</td>
+
+            <!-- UC / STR -->
+            <td style="font-weight: bold; color: #4338ca;">${row.str?.reqId || '-'}</td>
+            <td>${strStakeholder}</td>
+            <td>${strDesc}</td>
+            <td>${row.str?.vv || row.str?.v_and_v || 'Field trials'}</td>
+
+            <!-- FR / SYR -->
+            <td style="font-weight: bold; color: #065f46;">${row.syr?.reqId || '-'}</td>
+            <td>${row.syr?.description || '-'}</td>
+            <td>${row.syr?.vv || row.syr?.v_and_v || 'Simulation'}</td>
+
+            <!-- HR -->
+            <td style="font-weight: bold; color: #92400e;">${row.hr?.reqId || '-'}</td>
+            <td>${row.hr?.description || '-'}</td>
+            <td>${row.hr?.vv || row.hr?.v_and_v || 'Bench test'}</td>
+
+            <!-- SR -->
+            <td style="font-weight: bold; color: #9f1239;">${row.sr?.reqId || '-'}</td>
+            <td>${row.sr?.description || '-'}</td>
+            <td>${row.sr?.vv || row.sr?.v_and_v || 'API validation'}</td>
+          </tr>
+        `}).join('') : '<tr><td colspan="17" style="text-align: center; color: #64748b; font-style: italic; padding: 12px;">No cross-level requirement linkages defined to build RTM matrix.</td></tr>'}
+      </tbody>
+    </table>
+  </div>
+`;
+        }
+
+        // Helper to inject anchor IDs into HTML content (figures, tables, images)
+        const injectAnchorsIntoContent = (content, blockId) => {
+            if (!content) return '';
+            try {
+                const $ = cheerio.load(content, null, false);
+                $('figure').each((idx, fig) => {
+                    const figNum = $(fig).attr('data-figure-num') || `Figure ${blockId}.${idx + 1}`;
+                    const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    $(fig).attr('id', `fig-${figSlug}`);
+                });
+                $('img').each((idx, img) => {
+                    if ($(img).closest('figure').length === 0) {
+                        const figNum = `Figure ${blockId}.${idx + 1}`;
+                        const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                        $(img).attr('id', `fig-${figSlug}`);
+                    }
+                });
+                $('table').each((idx, tbl) => {
+                    const tblNum = `Table ${blockId}.${idx + 1}`;
+                    const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    $(tbl).attr('id', `tab-${tblSlug}`);
+                });
+                return $.html();
+            } catch (e) {
+                return content;
+            }
+        };
+
+        // Sections 3, 4, 5, 6
+        sectionOrder.forEach(sec => {
+            if (!options[sec.key]) return;
+            const blocks = projectBlocks[sec.key] || 
+                           (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                            sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                            sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                            sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+            
+            if (!blocks || blocks.length === 0) return;
+
+            html += `
+  <div class="page-break"></div>
+  <h1 id="sec-${sec.num}">${sec.num}. ${sec.title}</h1>
+`;
+
+            blocks.forEach(block => {
+                const depth = block.id.split('.').length;
+                const headingTag = depth <= 2 ? 'h2' : (depth === 3 ? 'h3' : 'h4');
+                const blockAnchor = `sec-${block.id.replace(/\./g, '-')}`;
+
+                html += `
+  <${headingTag} id="${blockAnchor}">${block.id} ${block.title}</${headingTag}>
+`;
+
+                // Content (preserves images, custom tables, and rich text with anchors)
+                if (block.content) {
+                    html += `
+  <div class="block-content" style="margin-bottom: 14px;">
+    ${injectAnchorsIntoContent(block.content, block.id)}
+  </div>
+`;
+                }
+
+                // Requirements Table
+                if (block.requirements && block.requirements.length > 0) {
+                    const tblAnchor = `tab-${('Table ' + block.id + '.1').replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
+                    html += `
+  <div class="table-caption" id="${tblAnchor}">Table ${block.id}.1: Requirements for ${block.title}</div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 14%;">Req ID</th>
+        <th style="width: 44%;">Description</th>
+        <th style="width: 14%;">Priority</th>
+        <th style="width: 16%;">V&amp;V Method</th>
+        <th style="width: 12%;">Linkage</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${block.requirements.map(r => `
+        <tr>
+          <td><strong>${r.reqId || ''}</strong></td>
+          <td>${r.description || ''}</td>
+          <td>${r.priority || 'Medium'}</td>
+          <td>${r.v_and_v || r.vv || ''}</td>
+          <td>${r.linkage || ''}</td>
+        </tr>
+      `).join('')}
+    </tbody>
+  </table>
+`;
+                }
+            });
+        });
+
+        html += `
+</body>
+</html>`;
+
+        // Launch Puppeteer to render and print PDF
+        browser = await puppeteer.launch({
+            headless: 'new',
+            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+        });
+
+        // Save latest export HTML for preview and auditing
+        try {
+            fs.writeFileSync(path.resolve(__dirname, '../latest_export.html'), html, 'utf8');
+        } catch (e) {
+            console.warn('Could not save latest_export.html:', e.message);
+        }
+
+        const page = await browser.newPage();
+        await page.setContent(html, { waitUntil: 'networkidle0', timeout: 45000 });
+
+        const pdfBuffer = await page.pdf({
+            preferCSSPageSize: true,
+            format: 'A4',
+            printBackground: true,
+            margin: marginConfig.pdf,
+            displayHeaderFooter: true,
+            headerTemplate: `
+              <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                <span>${project.name || 'Humanoid Requirement Specification'} - Requirement Specification</span>
+                <span>Version ${project.docVersion || 'v1.0'}</span>
+              </div>
+            `,
+            footerTemplate: `
+              <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-top: 1px solid #cbd5e1; padding-top: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                <span>Confidential &amp; Proprietary</span>
+                <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+              </div>
+            `
+        });
+
+        await browser.close();
+        browser = null;
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename=${(project.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`);
+        res.send(pdfBuffer);
+
+    } catch (err) {
+        console.error('Puppeteer PDF generation error:', err);
+        if (browser) {
+            try { await browser.close(); } catch(e) {}
+        }
+        res.status(500).json({ error: 'Failed to generate PDF document: ' + err.message });
+    }
+});
+
+
+// =========================================================================
+// 2. UPGRADED DOCX EXPORT ROUTE (WORD SPECIFICATION WITH DIAGRAMS & TABLES)
+// =========================================================================
+const thinBorder = {
+    style: docx.BorderStyle.SINGLE,
+    size: 4,
+    color: "94A3B8",
+};
+
+const cellBorders = {
+    top: thinBorder,
+    bottom: thinBorder,
+    left: thinBorder,
+    right: thinBorder,
+};
+
+// Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists)
+const htmlToDocxElements = (htmlContent, docxLib) => {
+    const { Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, WidthType, HeadingLevel } = docxLib;
+    if (!htmlContent) return [];
+    
+    const elements = [];
+    const $ = cheerio.load(htmlContent);
+
+    $('body').children().each((_, el) => {
+        const tagName = el.tagName.toLowerCase();
+
+        // 1. Figures & Images
+        if (tagName === 'figure') {
+            const img = $(el).find('img');
+            const cap = $(el).find('figcaption').text().trim() || $(el).attr('data-caption');
+            const src = img.attr('src');
+            if (src && src.startsWith('data:image/')) {
+                try {
+                    const b64Data = src.split(',')[1];
+                    const imgBuffer = Buffer.from(b64Data, 'base64');
+                    elements.push(new Paragraph({
+                        children: [
+                            new ImageRun({
+                                data: imgBuffer,
+                                transformation: { width: 460, height: 290 }
+                            })
+                        ],
+                        spacing: { before: 200, after: 100 }
+                    }));
+                } catch (e) {
+                    console.error('Error processing figure image:', e);
+                }
+            }
+            if (cap) {
+                elements.push(new Paragraph({
+                    children: [new TextRun({ text: cap, italics: true, bold: true, color: "334155" })],
+                    spacing: { after: 200 }
+                }));
+            }
+            return;
+        }
+
+        // Standalone images
+        if (tagName === 'img') {
+            const src = $(el).attr('src');
+            const alt = $(el).attr('alt') || 'Diagram';
+            if (src && src.startsWith('data:image/')) {
+                try {
+                    const b64Data = src.split(',')[1];
+                    elements.push(new Paragraph({
+                        children: [
+                            new ImageRun({
+                                data: Buffer.from(b64Data, 'base64'),
+                                transformation: { width: 460, height: 290 }
+                            })
+                        ],
+                        spacing: { before: 200, after: 100 }
+                    }));
+                    elements.push(new Paragraph({
+                        children: [new TextRun({ text: alt, italics: true })],
+                        spacing: { after: 200 }
+                    }));
+                } catch (e) {}
+            }
+            return;
+        }
+
+        // 2. Custom Tables
+        if (tagName === 'table') {
+            const rows = [];
+            $(el).find('tr').each((_, tr) => {
+                const cells = [];
+                $(tr).find('th, td').each((_, cell) => {
+                    const isHeader = cell.tagName.toLowerCase() === 'th';
+                    const $cell = $(cell);
+                    const cellParagraphs = [];
+
+                    const listItems = $cell.find('li');
+                    if (listItems.length > 0) {
+                        listItems.each((_, li) => {
+                            const liText = $(li).text().trim();
+                            if (liText) {
+                                cellParagraphs.push(new Paragraph({
+                                    children: [new TextRun({ text: `• ${liText}`, bold: isHeader })],
+                                    spacing: { after: 40 }
+                                }));
+                            }
+                        });
+                    } else {
+                        const paras = $cell.find('p');
+                        if (paras.length > 0) {
+                            paras.each((_, p) => {
+                                const pText = $(p).text().trim();
+                                if (pText) {
+                                    cellParagraphs.push(new Paragraph({
+                                        children: [new TextRun({ text: pText, bold: isHeader })],
+                                        spacing: { after: 40 }
+                                    }));
+                                }
+                            });
+                        } else {
+                            const rawHtml = $cell.html() || '';
+                            const lines = rawHtml.split(/<br\s*[\/]?>/i).map(l => $(`<div>${l}</div>`).text().trim()).filter(Boolean);
+                            if (lines.length > 1) {
+                                lines.forEach(line => {
+                                    cellParagraphs.push(new Paragraph({
+                                        children: [new TextRun({ text: line, bold: isHeader })],
+                                        spacing: { after: 40 }
+                                    }));
+                                });
+                            } else {
+                                const text = $cell.text().trim();
+                                cellParagraphs.push(new Paragraph({
+                                    children: [new TextRun({ text: text || "", bold: isHeader })]
+                                }));
+                            }
+                        }
+                    }
+
+                    if (cellParagraphs.length === 0) {
+                        cellParagraphs.push(new Paragraph({ children: [new TextRun({ text: "", bold: isHeader })] }));
+                    }
+
+                    cells.push(new TableCell({
+                        children: cellParagraphs,
+                        borders: cellBorders,
+                        shading: isHeader ? { fill: "F1F5F9" } : undefined
+                    }));
+                });
+                if (cells.length > 0) rows.push(new TableRow({ children: cells }));
+            });
+            if (rows.length > 0) {
+                elements.push(new Table({ rows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+                elements.push(new Paragraph({ text: "", spacing: { after: 150 } }));
+            }
+            return;
+        }
+
+        // 3. Headings
+        if (['h1', 'h2', 'h3', 'h4'].includes(tagName)) {
+            const text = $(el).text().trim();
+            if (text) {
+                const hLevel = tagName === 'h1' ? HeadingLevel.HEADING_1 :
+                               tagName === 'h2' ? HeadingLevel.HEADING_2 :
+                               tagName === 'h3' ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
+                elements.push(new Paragraph({ text, heading: hLevel, spacing: { before: 200, after: 100 } }));
+            }
+            return;
+        }
+
+        // 4. Paragraphs and Lists (handles ordered, unordered, and nested lists)
+        if (tagName === 'ul' || tagName === 'ol') {
+            const isOrdered = tagName === 'ol';
+            let itemIdx = 1;
+            $(el).children('li').each((_, li) => {
+                const $li = $(li);
+                const $clone = $li.clone();
+                $clone.children('ul, ol').remove();
+                const mainText = $clone.text().trim();
+                
+                if (mainText) {
+                    const prefix = isOrdered ? `${itemIdx++}. ` : '• ';
+                    elements.push(new Paragraph({
+                        children: [
+                            new TextRun({ text: prefix, bold: isOrdered }),
+                            new TextRun({ text: mainText })
+                        ],
+                        spacing: { after: 80 }
+                    }));
+                }
+
+                // Nested lists inside this li
+                $li.children('ul, ol').each((_, subList) => {
+                    const isSubOrdered = subList.tagName.toLowerCase() === 'ol';
+                    let subIdx = 1;
+                    $(subList).children('li').each((_, subLi) => {
+                        const subPrefix = isSubOrdered ? `    ${subIdx++}. ` : '    - ';
+                        elements.push(new Paragraph({
+                            children: [
+                                new TextRun({ text: subPrefix, bold: isSubOrdered }),
+                                new TextRun({ text: $(subLi).text().trim() })
+                            ],
+                            spacing: { after: 60 }
+                        }));
+                    });
+                });
+            });
+            return;
+        }
+
+        // Default paragraph
+        const text = $(el).text().trim();
+        if (text) {
+            elements.push(new Paragraph({ text, spacing: { after: 120 } }));
+        }
+    });
+
+    return elements;
+};
+
+router.post('/docx', async (req, res) => {
+    try {
+        const { 
+            project, 
+            projectBlocks, 
+            glossaryList, 
+            acronymsList, 
+            complianceList, 
+            guidanceList, 
+            revisionHistory, 
+            exportOptions,
+            marginPreset,
+            fontSize,
+            fontFamily,
+            signatureScale
+        } = req.body;
+        if (!project) return res.status(400).json({ error: 'Project data is required.' });
+
+        const options = exportOptions || {
+            details: true,
+            glossary: true,
+            rtm: true,
+            BusinessRS: true,
+            StakeholderRS: true,
+            SystemRS: true,
+            SoftwareRS: true
+        };
+
+        const marginConfig = getMarginConfig(marginPreset || req.body.pageSettings?.marginPreset);
+        const fontConfig = getFontFamilyConfig(fontFamily || req.body.pageSettings?.fontFamily);
+        const numFontSize = Number(fontSize || req.body.pageSettings?.fontSize) || 11;
+
+        // Dynamic signature & chop sizing for DOCX (default: 'large')
+        const sigScale = (signatureScale || 'large').toLowerCase();
+        let docxSigW = 220;
+        let docxSigH = 65;
+        let docxChopW = 85;
+        let docxChopH = 85;
+        if (sigScale === 'xlarge') {
+            docxSigW = 280;
+            docxSigH = 85;
+            docxChopW = 110;
+            docxChopH = 110;
+        } else if (sigScale === 'normal' || sigScale === 'standard') {
+            docxSigW = 160;
+            docxSigH = 45;
+            docxChopW = 60;
+            docxChopH = 60;
+        }
+
+        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, InternalHyperlink } = docx;
+        // Filter out internal metadata keys (e.g. __SECTION_STATUS__, __DISABLED_SECTIONS__) from public tables
+        const cleanComplianceList = (complianceList || []).filter(c => {
+            const k = c?.standardId || c?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanGuidanceList = (guidanceList || []).filter(g => {
+            const k = g?.guidanceId || g?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanGlossaryList = (glossaryList || []).filter(g => {
+            const k = g?.term || g?.key || '';
+            return k && !k.startsWith('__');
+        });
+        const cleanAcronymsList = (acronymsList || []).filter(a => {
+            const k = a?.acronym || a?.key || '';
+            return k && !k.startsWith('__');
+        });
+
+        const approvers = parseApprovers(project.approvers);
+        const rtmData = buildRtmData(projectBlocks);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options);
+        const sectionOrder = [
+            { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
+            { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+            { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
+            { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+        ];
+
+        // Group into sections: prelimChildren (Portrait), rtmChildren (Landscape), bodyChildren (Portrait)
+        const prelimChildren = [];
+        const rtmChildren = [];
+        const bodyChildren = [];
+
+        // 1. Cover Page (HTG Standard: Just the Title centered on Page 1)
+        const coverDocTitle = getCoverDocTitle(project);
+        prelimChildren.push(
+            new Paragraph({
+                children: [
+                    new Bookmark({
+                        id: 'bm_sec_cover',
+                        children: [new TextRun({ text: coverDocTitle, bold: true, size: 36 })]
+                    })
+                ],
+                heading: HeadingLevel.TITLE,
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 4500, after: 1200 }
+            }),
+            new PageBreak()
+        );
+
+        // 2. Section 1: Project Details Header
+        if (options.details) {
+            prelimChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1',
+                            children: [new TextRun("1. Project Details")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_1,
+                    spacing: { before: 400, after: 200 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_1',
+                            children: [new TextRun("1.1. Document Identification Details")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_2,
+                    spacing: { before: 200, after: 200 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_1',
+                            children: [new TextRun({ text: "Table 1.1: Document Identification Details", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 100 }
+                })
+            );
+
+            // Document Metadata Table
+            const approversCellChildren = [];
+            approvers.forEach(a => {
+                approversCellChildren.push(new Paragraph({
+                    children: [
+                        new TextRun({ text: `${a.name} (${a.role || 'Approver'}): `, bold: true }),
+                        new TextRun({ text: a.signedAt ? `[Date: ${a.signedAt}]` : '', italics: true, size: 18 })
+                    ]
+                }));
+                const imgRuns = [];
+                if (a.signature && a.signature.startsWith('data:')) {
+                    try {
+                        const b64 = a.signature.split(',')[1];
+                        imgRuns.push(new ImageRun({
+                            data: Buffer.from(b64, 'base64'),
+                            transformation: { width: docxSigW, height: docxSigH }
+                        }));
+                    } catch (e) {
+                        imgRuns.push(new TextRun({ text: "(Signed)", italics: true }));
+                    }
+                } else {
+                    imgRuns.push(new TextRun({ text: `(${a.signature || 'Pending'})`, italics: true }));
+                }
+
+                if (a.chop && a.chop.startsWith('data:')) {
+                    try {
+                        const chopB64 = a.chop.split(',')[1];
+                        imgRuns.push(new TextRun({ text: "    " }));
+                        imgRuns.push(new ImageRun({
+                            data: Buffer.from(chopB64, 'base64'),
+                            transformation: { width: docxChopW, height: docxChopH }
+                        }));
+                    } catch (e) {
+                        // ignore chop error
+                    }
+                }
+
+                approversCellChildren.push(new Paragraph({ children: imgRuns, spacing: { after: 80 } }));
+            });
+            if (approversCellChildren.length === 0) {
+                approversCellChildren.push(new Paragraph({ text: "-" }));
+            }
+
+            const dateWritten = project.dateWritten || project.releaseDate || "-";
+            const dateReviewed = project.dateReviewed || (approvers.some(a => a.signature && a.signature !== 'Pending') ? project.releaseDate : "-");
+            const docStatus = project.docStatus || (approvers.length > 0 && approvers.every(a => a.signature && a.signature !== 'Pending') ? "Final" : "Draft");
+            const sectionsChanged = project.sectionsChanged || "Section 3.6.1, Section 3.8.2";
+
+            const metadataRows = [
+                ["Title of document", `Humanoid Requirements Specification for ${project.name}`],
+                ["Project name", project.name || ""],
+                ["Name of humanoid robot", project.humanoidName || ""],
+                ["Document version number", project.docVersion || "v1.0"],
+                ["Release Date", project.releaseDate || ""],
+                // Name and Signature of Approvers inserted below
+                ["Written by", project.writtenBy || ""],
+                ["Date written", dateWritten],
+                ["Reviewed by", project.reviewedBy || ""],
+                ["Date reviewed", dateReviewed],
+                ["Draft or final?", docStatus],
+                ["Keywords", project.keywords || ""],
+                ["Description/remark", project.description || ""],
+                ["Sections that have been changed in this version", sectionsChanged]
+            ].map(row => new TableRow({
+                children: [
+                    new TableCell({
+                        children: [new Paragraph({ children: [new TextRun({ text: row[0], bold: true })] })],
+                        width: { size: 32, type: WidthType.PERCENTAGE },
+                        borders: cellBorders,
+                        shading: { fill: "F8FAFC" }
+                    }),
+                    new TableCell({
+                        children: [new Paragraph({ text: row[1] })],
+                        width: { size: 68, type: WidthType.PERCENTAGE },
+                        borders: cellBorders
+                    })
+                ]
+            }));
+
+            // Insert Approvers row at index 5
+            metadataRows.splice(5, 0, new TableRow({
+                children: [
+                    new TableCell({
+                        children: [new Paragraph({ children: [new TextRun({ text: "Name and Signature of Approvers", bold: true })] })],
+                        width: { size: 32, type: WidthType.PERCENTAGE },
+                        borders: cellBorders,
+                        shading: { fill: "F8FAFC" }
+                    }),
+                    new TableCell({
+                        children: approversCellChildren,
+                        width: { size: 68, type: WidthType.PERCENTAGE },
+                        borders: cellBorders
+                    })
+                ]
+            }));
+
+            prelimChildren.push(new Table({ rows: metadataRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+
+            // Revision History Table
+            prelimChildren.push(
+                new Paragraph({ text: "Document Revision History", heading: HeadingLevel.HEADING_3, spacing: { before: 300, after: 150 } }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_2',
+                            children: [new TextRun({ text: "Table 1.2: Document Revision History", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 100 }
+                })
+            );
+
+            const revHeader = new TableRow({
+                children: [
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Version", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" } }),
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Description of Changes", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" } }),
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Date", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" } }),
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Approved By", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" } }),
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Revised By", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" } })
+                ]
+            });
+
+            const revHistory = (revisionHistory && revisionHistory.length > 0) ? revisionHistory : [
+                {
+                    version: project.docVersion || 'v1.0',
+                    description: project.description || 'Initial complete release of specification requirements.',
+                    date: project.releaseDate || '-',
+                    approvedBy: approvers.map(a => a.name).join(', ') || 'Leadership',
+                    revisedBy: project.writtenBy || 'Author'
+                }
+            ];
+
+            const revRows = revHistory.map(r => new TableRow({
+                children: [
+                    new TableCell({ children: [new Paragraph({ text: r.version || '-' })], borders: cellBorders }),
+                    new TableCell({ children: [new Paragraph({ text: r.description || '-' })], borders: cellBorders }),
+                    new TableCell({ children: [new Paragraph({ text: r.date || '-' })], borders: cellBorders }),
+                    new TableCell({ children: [new Paragraph({ text: r.approvedBy || '-' })], borders: cellBorders }),
+                    new TableCell({ children: [new Paragraph({ text: r.revisedBy || '-' })], borders: cellBorders })
+                ]
+            }));
+
+            prelimChildren.push(new Table({ rows: [revHeader, ...revRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            prelimChildren.push(new PageBreak());
+        }
+
+        // Section 1.2 Table of Contents & 1.3 List of Figures & 1.4 List of Tables
+        const noBorder = { style: docx.BorderStyle.NONE, size: 0, color: "FFFFFF" };
+        const noCellBorders = { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder };
+
+        prelimChildren.push(
+            new Paragraph({
+                children: [
+                    new Bookmark({
+                        id: 'bm_sec_1_2',
+                        children: [new TextRun("1.2. Table of Contents")]
+                    })
+                ],
+                heading: HeadingLevel.HEADING_2,
+                spacing: { before: 200, after: 150 }
+            })
+        );
+        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
+        const tocRows = docxTocItems.map(item => new TableRow({
+            children: [
+                new TableCell({
+                    children: [new Paragraph({ 
+                        children: [
+                            new InternalHyperlink({
+                                anchor: item.bookmark,
+                                children: [new TextRun({ 
+                                    text: (item.depth > 1 ? '    '.repeat(item.depth - 1) : '') + item.title,
+                                    bold: item.isMain,
+                                    color: "1E293B"
+                                })]
+                            })
+                        ],
+                        spacing: { after: 25 } 
+                    })],
+                    width: { size: 85, type: WidthType.PERCENTAGE },
+                    borders: noCellBorders
+                }),
+                new TableCell({
+                    children: [new Paragraph({ 
+                        children: [
+                            new InternalHyperlink({
+                                anchor: item.bookmark,
+                                children: [new TextRun({ text: item.page, bold: item.isMain, color: "1E293B" })]
+                            })
+                        ], 
+                        alignment: AlignmentType.RIGHT, 
+                        spacing: { after: 25 } 
+                    })],
+                    width: { size: 15, type: WidthType.PERCENTAGE },
+                    borders: noCellBorders
+                })
+            ]
+        }));
+        prelimChildren.push(new Table({ rows: tocRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+
+        // 1.3 List of Figures
+        prelimChildren.push(
+            new Paragraph({
+                children: [
+                    new Bookmark({
+                        id: 'bm_sec_1_3',
+                        children: [new TextRun("1.3. List of Figures")]
+                    })
+                ],
+                heading: HeadingLevel.HEADING_2,
+                spacing: { before: 300, after: 150 }
+            })
+        );
+        if (figures.length > 0) {
+            const figRows = figures.map(f => new TableRow({
+                children: [
+                    new TableCell({
+                        children: [new Paragraph({ 
+                            children: [
+                                new InternalHyperlink({
+                                    anchor: f.bookmark,
+                                    children: [new TextRun({ text: `${f.num}: ${f.title}`, color: "1E293B" })]
+                                })
+                            ],
+                            spacing: { after: 25 } 
+                        })],
+                        width: { size: 85, type: WidthType.PERCENTAGE },
+                        borders: noCellBorders
+                    }),
+                    new TableCell({
+                        children: [new Paragraph({ 
+                            children: [
+                                new InternalHyperlink({
+                                    anchor: f.bookmark,
+                                    children: [new TextRun({ text: f.page || "-", bold: true, color: "1E293B" })]
+                                })
+                            ], 
+                            alignment: AlignmentType.RIGHT, 
+                            spacing: { after: 25 } 
+                        })],
+                        width: { size: 15, type: WidthType.PERCENTAGE },
+                        borders: noCellBorders
+                    })
+                ]
+            }));
+            prelimChildren.push(new Table({ rows: figRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        } else {
+            prelimChildren.push(new Paragraph({ text: "No figures defined in this document.", spacing: { after: 60 } }));
+        }
+
+        // 1.4 List of Tables
+        prelimChildren.push(
+            new Paragraph({
+                children: [
+                    new Bookmark({
+                        id: 'bm_sec_1_4',
+                        children: [new TextRun("1.4. List of Tables")]
+                    })
+                ],
+                heading: HeadingLevel.HEADING_2,
+                spacing: { before: 300, after: 150 }
+            })
+        );
+        if (tables.length > 0) {
+            const tblRows = tables.map(t => new TableRow({
+                children: [
+                    new TableCell({
+                        children: [new Paragraph({ 
+                            children: [
+                                new InternalHyperlink({
+                                    anchor: t.bookmark,
+                                    children: [new TextRun({ text: `${t.num}: ${t.title}`, color: "1E293B" })]
+                                })
+                            ],
+                            spacing: { after: 25 } 
+                        })],
+                        width: { size: 85, type: WidthType.PERCENTAGE },
+                        borders: noCellBorders
+                    }),
+                    new TableCell({
+                        children: [new Paragraph({ 
+                            children: [
+                                new InternalHyperlink({
+                                    anchor: t.bookmark,
+                                    children: [new TextRun({ text: t.page || "2", bold: true, color: "1E293B" })]
+                                })
+                            ], 
+                            alignment: AlignmentType.RIGHT, 
+                            spacing: { after: 25 } 
+                        })],
+                        width: { size: 15, type: WidthType.PERCENTAGE },
+                        borders: noCellBorders
+                    })
+                ]
+            }));
+            prelimChildren.push(new Table({ rows: tblRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+        } else {
+            prelimChildren.push(new Paragraph({ text: "No tables defined in this document.", spacing: { after: 60 } }));
+        }
+        prelimChildren.push(new PageBreak());
+
+        // 1.5 - 1.7 References & Glossary
+        if (options.glossary) {
+            prelimChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_5',
+                            children: [new TextRun("1.5. References")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_2,
+                    spacing: { before: 200, after: 100 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_5_1',
+                            children: [new TextRun("1.5.1. Compliance Standards")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_3,
+                    spacing: { before: 100, after: 100 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_5_1',
+                            children: [new TextRun({ text: "Table 1.5.1: Compliance Standards", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 60 }
+                })
+            );
+
+            if (cleanComplianceList && cleanComplianceList.length > 0) {
+                const compHeader = new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Standard ID", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 35, type: WidthType.PERCENTAGE } }),
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Title / Scope", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 65, type: WidthType.PERCENTAGE } })
+                    ]
+                });
+                const compRows = cleanComplianceList.map(item => new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ text: item.standardId || "" })], borders: cellBorders }),
+                        new TableCell({ children: [new Paragraph({ text: item.title || "" })], borders: cellBorders })
+                    ]
+                }));
+                prelimChildren.push(new Table({ rows: [compHeader, ...compRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            } else {
+                prelimChildren.push(new Paragraph({ text: "No compliance references defined." }));
+            }
+
+            prelimChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_5_2',
+                            children: [new TextRun("1.5.2. Guidance Documents")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_3,
+                    spacing: { before: 200, after: 100 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_5_2',
+                            children: [new TextRun({ text: "Table 1.5.2: Guidance Documents", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 60 }
+                })
+            );
+
+            if (cleanGuidanceList && cleanGuidanceList.length > 0) {
+                const guidHeader = new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Guidance ID / Document", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 35, type: WidthType.PERCENTAGE } }),
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Title / Source", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 65, type: WidthType.PERCENTAGE } })
+                    ]
+                });
+                const guidRows = cleanGuidanceList.map(item => new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ text: item.guidanceId || "" })], borders: cellBorders }),
+                        new TableCell({ children: [new Paragraph({ text: item.title || "" })], borders: cellBorders })
+                    ]
+                }));
+                prelimChildren.push(new Table({ rows: [guidHeader, ...guidRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            } else {
+                prelimChildren.push(new Paragraph({ text: "No guidance references defined." }));
+            }
+
+            // 1.6 Terms & Definitions
+            prelimChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_6',
+                            children: [new TextRun("1.6. Terms and Definitions")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_2,
+                    spacing: { before: 300, after: 100 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_6_1',
+                            children: [new TextRun({ text: "Table 1.6.1: Terms and Definitions", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 60 }
+                })
+            );
+            if (cleanGlossaryList && cleanGlossaryList.length > 0) {
+                const glossaryHeader = new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Term", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 30, type: WidthType.PERCENTAGE } }),
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Definition", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 70, type: WidthType.PERCENTAGE } })
+                    ]
+                });
+                const glossaryRows = cleanGlossaryList.map(item => new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ text: item.term || "" })], borders: cellBorders }),
+                        new TableCell({ children: [new Paragraph({ text: item.definition || "" })], borders: cellBorders })
+                    ]
+                }));
+                prelimChildren.push(new Table({ rows: [glossaryHeader, ...glossaryRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            }
+
+            // 1.7 Acronyms & Abbreviations
+            prelimChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_1_7',
+                            children: [new TextRun("1.7. Acronyms and Abbreviations")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_2,
+                    spacing: { before: 300, after: 100 }
+                }),
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_1_7_1',
+                            children: [new TextRun({ text: "Table 1.7.1: Acronyms and Abbreviations", italics: true })]
+                        })
+                    ],
+                    spacing: { after: 60 }
+                })
+            );
+            if (cleanAcronymsList && cleanAcronymsList.length > 0) {
+                const acronymHeader = new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Acronym", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 30, type: WidthType.PERCENTAGE } }),
+                        new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Full Definition", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 70, type: WidthType.PERCENTAGE } })
+                    ]
+                });
+                const acronymRows = cleanAcronymsList.map(item => new TableRow({
+                    children: [
+                        new TableCell({ children: [new Paragraph({ text: item.acronym || "" })], borders: cellBorders }),
+                        new TableCell({ children: [new Paragraph({ text: item.definition || "" })], borders: cellBorders })
+                    ]
+                }));
+                prelimChildren.push(new Table({ rows: [acronymHeader, ...acronymRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            }
+        }
+
+        // 3. Section 2: Requirement Traceability Matrix (RTM) - HTG Landscape Section
+        if (options.rtm) {
+            const dateWritten = project.dateWritten || project.releaseDate || "-";
+            const dateReviewed = project.dateReviewed || "-";
+
+            rtmChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_sec_2',
+                            children: [new TextRun("2. Requirement Traceability Matrix (RTM)")]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_1,
+                    spacing: { before: 200, after: 100 }
+                }),
+                new Paragraph({
+                    text: "The RTM table below shows the traceability between the business requirements, stakeholder/user requirements, system requirements, hardware requirements and software requirements. The traceability ensures that all relevant requirements are aligned. The RTM table also shows the verification and validation (V&V) method that will be used to ensure that each requirement will be met.",
+                    spacing: { after: 150 }
+                })
+            );
+
+            // HTG Metadata Table
+            const rtmMetaTable = new Table({
+                rows: [
+                    new TableRow({
+                        children: [
+                            new TableCell({
+                                children: [new Paragraph({ children: [new TextRun({ text: "REQUIREMENTS TRACEABILITY MATRIX", bold: true, size: 18 })], alignment: AlignmentType.CENTER })],
+                                columnSpan: 4,
+                                borders: cellBorders,
+                                shading: { fill: "E2E8F0" }
+                            })
+                        ]
+                    }),
+                    new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Project name:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" }, width: { size: 16, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.name || "-", size: 14 })] })], borders: cellBorders, width: { size: 34, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Written by:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" }, width: { size: 16, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.writtenBy || "-", size: 14 })] })], borders: cellBorders, width: { size: 34, type: WidthType.PERCENTAGE } })
+                        ]
+                    }),
+                    new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Name of humanoid robot:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.humanoidName || "-", size: 14 })] })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Date written:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: dateWritten, size: 14 })] })], borders: cellBorders })
+                        ]
+                    }),
+                    new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Document version number:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.docVersion || "v1.0", size: 14 })] })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Reviewed by:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.reviewedBy || "-", size: 14 })] })], borders: cellBorders })
+                        ]
+                    }),
+                    new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Release Date:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: project.releaseDate || "-", size: 14 })] })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Date reviewed:", bold: true, size: 14 })] })], borders: cellBorders, shading: { fill: "F8FAFC" } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: dateReviewed, size: 14 })] })], borders: cellBorders })
+                        ]
+                    })
+                ],
+                width: { size: 100, type: WidthType.PERCENTAGE }
+            });
+            rtmChildren.push(rtmMetaTable);
+
+            rtmChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: 'bm_tab_2_1',
+                            children: [new TextRun({ text: "Table 2.1: Requirements Traceability Matrix", italics: true })]
+                        })
+                    ],
+                    spacing: { before: 150, after: 100 }
+                })
+            );
+
+            if (rtmData.length > 0) {
+                const rtm17Cols = [
+                    { name: "BR_ID", width: 4.5 },
+                    { name: "BR", width: 10.5 },
+                    { name: "Priority", width: 4.5 },
+                    { name: "V&V", width: 5.5 },
+                    { name: "UC_ID", width: 4.5 },
+                    { name: "Stakeholder", width: 6.5 },
+                    { name: "UC", width: 10.5 },
+                    { name: "V&V", width: 5.5 },
+                    { name: "FR_ID", width: 4.5 },
+                    { name: "FR", width: 11.0 },
+                    { name: "V&V", width: 5.5 },
+                    { name: "HR_ID", width: 4.5 },
+                    { name: "HR", width: 10.5 },
+                    { name: "V&V", width: 5.0 },
+                    { name: "SR_ID", width: 4.5 },
+                    { name: "SR", width: 10.5 },
+                    { name: "V&V", width: 5.0 }
+                ];
+
+                const rtmHeaderRow = new TableRow({
+                    children: rtm17Cols.map(c => new TableCell({
+                        children: [new Paragraph({ children: [new TextRun({ text: c.name, bold: true, size: 13 })] })],
+                        borders: cellBorders,
+                        shading: { fill: "F1F5F9" },
+                        width: { size: c.width, type: WidthType.PERCENTAGE }
+                    }))
+                });
+
+                const rtmTableRows = rtmData.map(row => {
+                    const strDesc = (row.str?.description || "-").replace(/\(.*?\)/, '').trim();
+                    const strStakeholder = row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists';
+
+                    const cells = [
+                        // BR
+                        { text: row.br?.reqId || "-", bold: true, color: "1E3A8A", width: 4.5 },
+                        { text: row.br?.description || "-", width: 10.5 },
+                        { text: row.br?.priority || "High", bold: true, width: 4.5 },
+                        { text: row.br?.vv || row.br?.v_and_v || "User acceptance", width: 5.5 },
+                        // UC
+                        { text: row.str?.reqId || "-", bold: true, color: "4338CA", width: 4.5 },
+                        { text: strStakeholder, width: 6.5 },
+                        { text: strDesc, width: 10.5 },
+                        { text: row.str?.vv || row.str?.v_and_v || "Field trials", width: 5.5 },
+                        // FR
+                        { text: row.syr?.reqId || "-", bold: true, color: "065F46", width: 4.5 },
+                        { text: row.syr?.description || "-", width: 11.0 },
+                        { text: row.syr?.vv || row.syr?.v_and_v || "Simulation", width: 5.5 },
+                        // HR
+                        { text: row.hr?.reqId || "-", bold: true, color: "92400E", width: 4.5 },
+                        { text: row.hr?.description || "-", width: 10.5 },
+                        { text: row.hr?.vv || row.hr?.v_and_v || "Bench test", width: 5.0 },
+                        // SR
+                        { text: row.sr?.reqId || "-", bold: true, color: "9F1239", width: 4.5 },
+                        { text: row.sr?.description || "-", width: 10.5 },
+                        { text: row.sr?.vv || row.sr?.v_and_v || "API validation", width: 5.0 }
+                    ];
+
+                    return new TableRow({
+                        children: cells.map(c => new TableCell({
+                            children: [new Paragraph({ children: [new TextRun({ text: c.text, bold: !!c.bold, color: c.color, size: 13 })] })],
+                            borders: cellBorders,
+                            width: { size: c.width, type: WidthType.PERCENTAGE }
+                        }))
+                    });
+                });
+
+                rtmChildren.push(new Table({ rows: [rtmHeaderRow, ...rtmTableRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
+            } else {
+                rtmChildren.push(new Paragraph({ text: "No requirement linkages found to display RTM matrix." }));
+            }
+        }
+
+        // 4. Hierarchical Requirements Specification Sections (Sections 3, 4, 5, 6 - Portrait Section)
+        sectionOrder.forEach(sec => {
+            const blocks = projectBlocks[sec.key] || 
+                           (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                            sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                            sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                            sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+            if (!blocks || blocks.length === 0 || !options[sec.key]) return;
+
+            bodyChildren.push(
+                new Paragraph({
+                    children: [
+                        new Bookmark({
+                            id: `bm_sec_${sec.num}`,
+                            children: [new TextRun(`${sec.num}. ${sec.title}`)]
+                        })
+                    ],
+                    heading: HeadingLevel.HEADING_1,
+                    spacing: { before: 400, after: 200 }
+                })
+            );
+
+            blocks.forEach(block => {
+                const depth = block.id.split('.').length;
+                let hLevel = HeadingLevel.HEADING_2;
+                if (depth === 2) hLevel = HeadingLevel.HEADING_2;
+                else if (depth === 3) hLevel = HeadingLevel.HEADING_3;
+                else if (depth >= 4) hLevel = HeadingLevel.HEADING_4;
+
+                const blockBm = `bm_sec_${block.id.replace(/\./g, '_')}`;
+
+                bodyChildren.push(
+                    new Paragraph({
+                        children: [
+                            new Bookmark({
+                                id: blockBm,
+                                children: [new TextRun(`${block.id} ${block.title}`)]
+                            })
+                        ],
+                        heading: hLevel,
+                        spacing: { before: 240, after: 120 }
+                    })
+                );
+
+                // Parse rich content (preserves custom tables, figures, images, and lists!)
+                if (block.content) {
+                    const parsedContent = htmlToDocxElements(block.content, docx);
+                    if (parsedContent.length > 0) {
+                        bodyChildren.push(...parsedContent);
+                    }
+                }
+
+                // Add block requirements table
+                if (block.requirements && block.requirements.length > 0) {
+                    const reqHeader = new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Req ID", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Description", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 45, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Priority", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "V&V Method", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
+                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Linkage", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 10, type: WidthType.PERCENTAGE } })
+                        ]
+                    });
+
+                    const reqRows = block.requirements.map(r => new TableRow({
+                        children: [
+                            new TableCell({ children: [new Paragraph({ text: r.reqId || "" })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ text: r.description || "" })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ text: r.priority || "" })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ text: r.v_and_v || r.vv || "" })], borders: cellBorders }),
+                            new TableCell({ children: [new Paragraph({ text: r.linkage || "" })], borders: cellBorders })
+                        ]
+                    }));
+
+                    const tblBm = `bm_tab_${('Table_' + block.id + '_1').replace(/[^a-zA-Z0-9_]/g, '_')}`;
+
+                    bodyChildren.push(
+                        new Paragraph({
+                            children: [
+                                new Bookmark({
+                                    id: tblBm,
+                                    children: [new TextRun({ text: `Table ${block.id}.1: Requirements for ${block.title}`, italics: true })]
+                                })
+                            ],
+                            spacing: { before: 100, after: 100 }
+                        }),
+                        new Table({ rows: [reqHeader, ...reqRows], width: { size: 100, type: WidthType.PERCENTAGE } }),
+                        new Paragraph({ text: "", spacing: { after: 200 } })
+                    );
+                }
+            });
+
+            bodyChildren.push(new PageBreak());
+        });
+
+        // Assemble Multi-Section Document: Section 1 Portrait, Section 2 Landscape (RTM), Section 3 Portrait (Body)
+        const docSections = [];
+
+        docSections.push({
+            properties: {
+                page: {
+                    margin: marginConfig.dxa,
+                    size: { orientation: docx.PageOrientation.PORTRAIT }
+                }
+            },
+            children: prelimChildren
+        });
+
+        if (options.rtm && rtmChildren.length > 0) {
+            docSections.push({
+                properties: {
+                    page: {
+                        margin: { top: 720, bottom: 720, left: 720, right: 720 }, // 0.5 in margins for landscape RTM
+                        size: { orientation: docx.PageOrientation.LANDSCAPE }
+                    }
+                },
+                children: rtmChildren
+            });
+        }
+
+        if (bodyChildren.length > 0) {
+            docSections.push({
+                properties: {
+                    page: {
+                        margin: marginConfig.dxa,
+                        size: { orientation: docx.PageOrientation.PORTRAIT }
+                    }
+                },
+                children: bodyChildren
+            });
+        }
+
+        // Generate Document with Microsoft Word Margins and Typography Styles
+        const doc = new Document({
+            styles: {
+                default: {
+                    document: {
+                        run: {
+                            font: fontConfig.docxName,
+                            size: numFontSize * 2, // half-points in Word (11pt = 22)
+                            color: "1E293B",
+                        },
+                        paragraph: {
+                            spacing: { line: 276, after: 100 }
+                        }
+                    },
+                    heading1: {
+                        run: {
+                            font: fontConfig.docxName,
+                            size: Math.round((numFontSize + 6) * 2),
+                            bold: true,
+                            color: "0F172A",
+                        },
+                        paragraph: {
+                            spacing: { before: 360, after: 180 }
+                        }
+                    },
+                    heading2: {
+                        run: {
+                            font: fontConfig.docxName,
+                            size: Math.round((numFontSize + 3.5) * 2),
+                            bold: true,
+                            color: "1E293B",
+                        },
+                        paragraph: {
+                            spacing: { before: 240, after: 120 }
+                        }
+                    },
+                    heading3: {
+                        run: {
+                            font: fontConfig.docxName,
+                            size: Math.round((numFontSize + 2) * 2),
+                            bold: true,
+                            color: "334155",
+                        },
+                        paragraph: {
+                            spacing: { before: 180, after: 100 }
+                        }
+                    },
+                    heading4: {
+                        run: {
+                            font: fontConfig.docxName,
+                            size: Math.round((numFontSize + 1) * 2),
+                            bold: true,
+                            color: "475569",
+                        },
+                        paragraph: {
+                            spacing: { before: 140, after: 80 }
+                        }
+                    }
+                }
+            },
+            sections: docSections
+        });
+
+        const buffer = await docx.Packer.toBuffer(doc);
+        
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        res.setHeader('Content-Disposition', `attachment; filename=${(project.name || 'document').replace(/\s+/g, '_')}_ReqSpec.docx`);
+        res.send(buffer);
+
+    } catch (err) {
+        console.error('DOCX export error:', err);
+        res.status(500).json({ error: 'Failed to generate Word document: ' + err.message });
+    }
+});
+
+module.exports = router;
