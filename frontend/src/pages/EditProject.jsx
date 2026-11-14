@@ -50,9 +50,10 @@ export default function EditProject() {
   };
   const [status, setStatus] = useState('Draft');
 
-  // Document Version Control (unified with Table 1.2 Revision History)
   const [docVersion, setDocVersion] = useState('v1.0');
   const [releaseDate, setReleaseDate] = useState('');
+  const [dateWritten, setDateWritten] = useState('');
+  const [dateReviewed, setDateReviewed] = useState('');
 
   // Dynamic Authorship Arrays
   const [writers, setWriters] = useState([]);
@@ -126,6 +127,7 @@ export default function EditProject() {
 
   // Dynamic Project Team
   const [team, setTeam] = useState([]);
+  const [originalTeam, setOriginalTeam] = useState([]);
   const [teamInput, setTeamInput] = useState('');
   const [teamRole, setTeamRole] = useState('Member');
   const handleTeamMemberChange = (e) => {
@@ -203,6 +205,24 @@ export default function EditProject() {
           }
           if (data.release_date) {
             setReleaseDate(data.release_date);
+          }
+
+          // Fetch docMeta from document_setup for dateWritten and dateReviewed
+          try {
+            const { data: docMetaRow } = await supabase
+              .from('document_setup')
+              .select('value')
+              .eq('project_id', id)
+              .eq('key', '__DOC_META__')
+              .maybeSingle();
+
+            if (docMetaRow?.value) {
+              const parsedMeta = JSON.parse(docMetaRow.value);
+              if (parsedMeta.dateWritten) setDateWritten(parsedMeta.dateWritten.replace(/\//g, '-'));
+              if (parsedMeta.dateReviewed) setDateReviewed(parsedMeta.dateReviewed.replace(/\//g, '-'));
+            }
+          } catch (e) {
+            console.debug('Error loading docMeta in EditProject:', e);
           }
           if (data.written_by) {
             setWriters(data.written_by.split(', ').filter(Boolean));
@@ -294,6 +314,7 @@ export default function EditProject() {
             }
           }
           setTeam(loadedTeam);
+          setOriginalTeam(loadedTeam);
         }
       } catch (err) {
         console.error('Error fetching project:', err);
@@ -351,49 +372,82 @@ export default function EditProject() {
 
       if (error) throw error;
 
-      // Update project members
-      // 1. Delete existing members
-      await supabase.from('project_members').delete().eq('project_id', id);
+      // Update project members only if the team list actually changed
+      const teamChanged = JSON.stringify(team) !== JSON.stringify(originalTeam);
+      if (teamChanged) {
+        try {
+          // Query user profiles for team emails
+          const emails = team.map(m => m.email).filter(Boolean);
+          const { data: profilesData, error: profilesError } = await supabase
+            .from('profiles')
+            .select('id, email')
+            .in('email', emails);
 
-      // 2. Query user profiles for team emails
-      const emails = team.map(m => m.email).filter(Boolean);
-      const { data: profilesData, error: profilesError } = await supabase
-        .from('profiles')
-        .select('id, email')
-        .in('email', emails);
+          if (profilesError) throw profilesError;
 
-      if (profilesError) throw profilesError;
+          const profileMap = {};
+          (profilesData || []).forEach(p => {
+            profileMap[p.email.toLowerCase()] = p.id;
+          });
 
-      const profileMap = {};
-      (profilesData || []).forEach(p => {
-        profileMap[p.email.toLowerCase()] = p.id;
-      });
+          const membersToInsertRaw = team.map(m => {
+            const userId = profileMap[m.email.toLowerCase()];
+            if (!userId) return null;
+            return {
+              project_id: id,
+              user_id: userId,
+              role: m.role
+            };
+          }).filter(Boolean);
 
-      const membersToInsertRaw = team.map(m => {
-        const userId = profileMap[m.email.toLowerCase()];
-        if (!userId) return null;
-        return {
-          project_id: id,
-          user_id: userId,
-          role: m.role
-        };
-      }).filter(Boolean);
+          // Deduplicate by user_id to prevent constraint violation
+          const seenUserIds = new Set();
+          const membersToInsert = [];
+          membersToInsertRaw.forEach(m => {
+            if (!seenUserIds.has(m.user_id)) {
+              seenUserIds.add(m.user_id);
+              membersToInsert.push(m);
+            }
+          });
 
-      // Deduplicate by user_id to prevent constraint violation
-      const seenUserIds = new Set();
-      const membersToInsert = [];
-      membersToInsertRaw.forEach(m => {
-        if (!seenUserIds.has(m.user_id)) {
-          seenUserIds.add(m.user_id);
-          membersToInsert.push(m);
+          if (membersToInsert.length > 0) {
+            // Upsert new/updated members first so we do not wipe out existing leader permissions
+            const { error: upsertErr } = await supabase
+              .from('project_members')
+              .upsert(membersToInsert, { onConflict: 'project_id,user_id' });
+            
+            if (upsertErr) throw upsertErr;
+
+            // Remove only members that were intentionally removed from the team list
+            const currentMemberIds = membersToInsert.map(m => m.user_id);
+            const { data: dbMembers } = await supabase
+              .from('project_members')
+              .select('user_id')
+              .eq('project_id', id);
+
+            if (dbMembers) {
+              const toRemove = dbMembers
+                .filter(m => !currentMemberIds.includes(m.user_id))
+                .map(m => m.user_id);
+
+              if (toRemove.length > 0) {
+                await supabase
+                  .from('project_members')
+                  .delete()
+                  .eq('project_id', id)
+                  .in('user_id', toRemove);
+              }
+            }
+          }
+        } catch (memberErr) {
+          console.warn('Could not update project members due to permission constraints:', memberErr);
+          // If only member updating had an RLS constraint, warn instead of crashing project info save
+          if (memberErr?.message?.includes('violates row-level security policy')) {
+            alert('Note: Project details were saved, but team member changes could not be applied because only the original Project Leader can reassign members.');
+          } else {
+            throw memberErr;
+          }
         }
-      });
-
-      if (membersToInsert.length > 0) {
-        const { error: membersError } = await supabase
-          .from('project_members')
-          .insert(membersToInsert);
-        if (membersError) throw membersError;
       }
 
       // 3. Handle unselected requirement types: delete their sections and requirements
@@ -436,6 +490,37 @@ export default function EditProject() {
             }
           }
         }
+      }
+
+      // Sync dateWritten, dateReviewed, and docStatus to document_setup __DOC_META__
+      try {
+        const { data: existingMetaRow } = await supabase
+          .from('document_setup')
+          .select('*')
+          .eq('project_id', id)
+          .eq('key', '__DOC_META__')
+          .maybeSingle();
+
+        let currentMeta = {};
+        if (existingMetaRow?.value) {
+          try { currentMeta = JSON.parse(existingMetaRow.value); } catch (e) {}
+        }
+        const updatedMeta = {
+          ...currentMeta,
+          dateWritten: dateWritten ? dateWritten.replace(/-/g, '/') : (currentMeta.dateWritten || releaseDate || ''),
+          dateReviewed: dateReviewed ? dateReviewed.replace(/-/g, '/') : (currentMeta.dateReviewed || ''),
+          docStatus: status === 'Completed' || status === 'Final' ? 'Final' : 'Draft'
+        };
+
+        await supabase.from('document_setup').delete().eq('project_id', id).eq('key', '__DOC_META__');
+        await supabase.from('document_setup').insert([{
+          project_id: id,
+          entry_type: 'Guidance',
+          key: '__DOC_META__',
+          value: JSON.stringify(updatedMeta)
+        }]);
+      } catch (metaErr) {
+        console.warn('Error syncing docMeta in EditProject:', metaErr);
       }
 
       alert("Project changes saved!");
@@ -509,13 +594,23 @@ export default function EditProject() {
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Status</label>
                 <select 
-                  className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none" 
+                  className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
                   value={status} onChange={e => setStatus(e.target.value)}
                 >
                   <option value="Draft">Draft</option>
+                  <option value="Final">Final</option>
                   <option value="In Progress">In Progress</option>
                   <option value="Completed">Completed</option>
                 </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Release Date</label>
+                <input 
+                  type="date" 
+                  value={releaseDate} 
+                  onChange={e => setReleaseDate(e.target.value)} 
+                  className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
+                />
               </div>
             </div>
             <div>
@@ -550,7 +645,7 @@ export default function EditProject() {
             <h3 className="font-semibold text-gray-800 dark:text-slate-200 text-sm">Authorship & approval</h3>
           </div>
           <div className="p-6 bg-white dark:bg-slate-900 space-y-5">
-            <div className="grid grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Written by</label>
                 <div className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px]">
@@ -560,6 +655,15 @@ export default function EditProject() {
                     </span>
                   ))}
                   <input type="text" list="registered-users" value={writerInput} onChange={handleWriterChange} onKeyDown={addWriter} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
+                </div>
+                <div className="mt-2.5">
+                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Written</label>
+                  <input 
+                    type="date" 
+                    value={dateWritten} 
+                    onChange={e => setDateWritten(e.target.value)} 
+                    className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
+                  />
                 </div>
               </div>
               <div>
@@ -571,6 +675,15 @@ export default function EditProject() {
                     </span>
                   ))}
                   <input type="text" list="registered-users" value={reviewerInput} onChange={handleReviewerChange} onKeyDown={addReviewer} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
+                </div>
+                <div className="mt-2.5">
+                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Reviewed</label>
+                  <input 
+                    type="date" 
+                    value={dateReviewed} 
+                    onChange={e => setDateReviewed(e.target.value)} 
+                    className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
+                  />
                 </div>
               </div>
             </div>
@@ -713,8 +826,8 @@ export default function EditProject() {
             <button type="button" onClick={() => navigate(-1)} className="px-6 py-2 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-800 transition">
               Discard
             </button>
-            <button type="submit" className="flex items-center px-6 py-2 bg-[#EEF2F6] dark:bg-blue-900/40 text-[#1E3A8A] dark:text-blue-300 font-semibold border border-gray-300 dark:border-blue-800/60 rounded-lg text-sm hover:bg-[#D5E2F8] dark:hover:bg-blue-900/60 transition">
-              <Save className="w-4 h-4 mr-2 text-[#1E3A8A] dark:text-blue-300" /> Save changes
+            <button type="submit" className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer">
+              <Save className="w-4 h-4 mr-2" /> Save changes
             </button>
           </div>
         </div>

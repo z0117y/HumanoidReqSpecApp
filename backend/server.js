@@ -17,9 +17,11 @@ app.get('/', (req, res) => {
 
 // Import Routes
 const exportRoutes = require('./routes/exportRoutes');
+const agentRoutes = require('./routes/agentRoutes');
 
 // Apply Routes
 app.use('/api/exports', exportRoutes);
+app.use('/api/agent', agentRoutes);
 
 const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);

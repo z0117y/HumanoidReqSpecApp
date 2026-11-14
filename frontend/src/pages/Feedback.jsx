@@ -37,8 +37,8 @@ function CategoryRow({ icon: Icon, label, description, value, onChange }) {
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-4 border-b border-gray-100 dark:border-slate-800 last:border-0">
       <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-lg bg-[#EEF2F6] dark:bg-slate-800 flex items-center justify-center flex-shrink-0 mt-0.5">
-          <Icon className="w-4 h-4 text-[#8DA4F7] dark:text-indigo-400" />
+        <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-slate-800 flex items-center justify-center flex-shrink-0 mt-0.5">
+          <Icon className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
         </div>
         <div>
           <p className="text-sm font-semibold text-gray-800 dark:text-slate-100">{label}</p>
@@ -210,7 +210,7 @@ export default function Feedback() {
                 onClick={() => { setSentiment(label); setErrors(p => ({ ...p, sentiment: '' })); }}
                 className={`flex flex-col items-center gap-1.5 py-3 rounded-xl border-2 transition-all text-xs font-medium focus:outline-none cursor-pointer
                   ${sentiment === label
-                    ? 'border-[#8DA4F7] dark:border-indigo-500 bg-[#EEF2F6] dark:bg-indigo-950/70 text-[#8DA4F7] dark:text-indigo-300 shadow-sm'
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'border-gray-200 dark:border-slate-700 text-gray-500 dark:text-slate-400 hover:border-gray-300 dark:hover:border-slate-600 hover:bg-gray-50 dark:hover:bg-slate-800'
                   }`}
               >

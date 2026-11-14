@@ -27,17 +27,22 @@ export default function Dashboard() {
         .order('created_at', { ascending: false });
 
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Connection timed out. Your Supabase project may be paused or unreachable.')), 6000)
+        setTimeout(() => reject(new Error('Connection timed out. Your Supabase project may be paused or unreachable.')), 15000)
       );
 
       const { data, error } = await Promise.race([queryPromise, timeoutPromise]);
 
       if (error) throw error;
 
-      // Show all projects returned by Supabase
-      const projectsToDisplay = data || [];
+      // Filter projects where current user is creator OR an invited team member
+      const userProjects = (data || []).filter(p => {
+        const isCreator = (p.created_by === user?.id) || 
+                          (user?.email && p.written_by && p.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));
+        const isMember = p.project_members?.some(m => m.user_id === user?.id);
+        return isCreator || isMember;
+      });
 
-      const mapped = projectsToDisplay.map(p => {
+      const mapped = userProjects.map(p => {
         const matchedMember = p.project_members?.find(m => m.user_id === user?.id);
         const isCreator = (p.created_by === user?.id) || 
                           (user?.email && p.written_by && p.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));

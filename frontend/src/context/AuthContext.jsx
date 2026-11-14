@@ -34,9 +34,9 @@ export const AuthProvider = ({ children }) => {
         .eq('id', uuid)
         .single();
 
-      const { data, error } = await promiseTimeout(queryPromise, 8000);
+      const { data, error } = await promiseTimeout(queryPromise, 2500);
 
-      if (error) {
+      if (error || !data) {
         return {
           id: uuid,
           email: email,
@@ -68,29 +68,44 @@ export const AuthProvider = ({ children }) => {
     // Check active session on mount
     const initSession = async () => {
       try {
-        const getSessionPromise = supabase.auth.getSession();
-        const { data: { session } = {}, error: sessionError } = await promiseTimeout(getSessionPromise, 10000);
+        const { data: { session } = {}, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) {
           console.error('getSession error:', sessionError);
         }
         if (session) {
-          const profile = await fetchProfile(session.user.id, session.user.email);
-          setUser(profile);
+          // 1. Instant optimistic profile from session / localStorage cache
+          let cachedProfile = null;
+          try {
+            const raw = localStorage.getItem(`auth_profile_${session.user.id}`);
+            if (raw) cachedProfile = JSON.parse(raw);
+          } catch (e) {}
+
+          const optimisticUser = cachedProfile || {
+            id: session.user.id,
+            email: session.user.email,
+            name: session.user.user_metadata?.username || session.user.user_metadata?.name || session.user.email.split('@')[0],
+            avatarUrl: session.user.user_metadata?.avatar_url || '',
+            description: ''
+          };
+          setUser(optimisticUser);
+          setLoading(false); // Unblock app rendering immediately (<10ms)!
+
+          // 2. Fetch fresh profile silently in background
+          fetchProfile(session.user.id, session.user.email).then(freshProfile => {
+            if (freshProfile) {
+              setUser(freshProfile);
+              try {
+                localStorage.setItem(`auth_profile_${session.user.id}`, JSON.stringify(freshProfile));
+              } catch (e) {}
+            }
+          });
+          return;
         } else {
           setUser(null);
         }
       } catch (err) {
         console.warn('initSession timed out or failed:', err.message);
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session) {
-            setUser({ id: session.user.id, email: session.user.email, name: session.user.email.split('@')[0] });
-          } else {
-            setUser(null);
-          }
-        } catch {
-          setUser(null);
-        }
+        setUser(null);
       } finally {
         setLoading(false);
       }
@@ -98,24 +113,43 @@ export const AuthProvider = ({ children }) => {
 
     initSession();
 
-    // Safety fallback: guarantee loading is disabled after 12 seconds
+    // Safety fallback: guarantee loading is disabled after 3 seconds
     const safetyTimer = setTimeout(() => {
       setLoading(false);
-    }, 12000);
+    }, 3000);
 
     // Listen for auth changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       try {
         if (session) {
-          const profile = await fetchProfile(session.user.id, session.user.email);
-          setUser(profile);
+          let cachedProfile = null;
+          try {
+            const raw = localStorage.getItem(`auth_profile_${session.user.id}`);
+            if (raw) cachedProfile = JSON.parse(raw);
+          } catch (e) {}
+
+          const optimisticUser = cachedProfile || {
+            id: session.user.id,
+            email: session.user.email,
+            name: session.user.user_metadata?.username || session.user.user_metadata?.name || session.user.email.split('@')[0],
+            avatarUrl: session.user.user_metadata?.avatar_url || '',
+            description: ''
+          };
+          setUser(optimisticUser);
+
+          fetchProfile(session.user.id, session.user.email).then(freshProfile => {
+            if (freshProfile) {
+              setUser(freshProfile);
+              try {
+                localStorage.setItem(`auth_profile_${session.user.id}`, JSON.stringify(freshProfile));
+              } catch (e) {}
+            }
+          });
         } else {
           setUser(null);
         }
       } catch (err) {
-        console.error('onAuthStateChange error:', err);
-      } finally {
-        setLoading(false);
+        console.error('onAuthStateChange profile error:', err);
       }
     });
 

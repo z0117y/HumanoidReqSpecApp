@@ -17,31 +17,64 @@ export default function ResetPassword() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    const checkSession = async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) {
-          setHasSession(true);
-        } else {
-          setHasSession(false);
-        }
-      } catch (err) {
-        console.error('Error checking recovery session:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
+    let isMounted = true;
 
-    checkSession();
-    
-    // Listen to Auth State change
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (session) {
-        setHasSession(true);
+    // 1. Listen to Auth State change (handles password recovery and token exchange events)
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      console.log('ResetPassword onAuthStateChange:', event, session?.user?.email);
+      if (isMounted) {
+        if (
+          event === 'PASSWORD_RECOVERY' ||
+          (session && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED'))
+        ) {
+          setHasSession(true);
+          setLoading(false);
+        }
       }
     });
 
+    const initRecovery = async () => {
+      try {
+        // 2. Check for PKCE ?code= in URL query params
+        const urlParams = new URLSearchParams(window.location.search);
+        const code = urlParams.get('code');
+        if (code) {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+          if (!error && data?.session && isMounted) {
+            setHasSession(true);
+            setLoading(false);
+            return;
+          }
+        }
+
+        // 3. Check for hash parameters in URL (#access_token=...&type=recovery)
+        if (window.location.hash && (window.location.hash.includes('access_token') || window.location.hash.includes('type=recovery'))) {
+          await new Promise(r => setTimeout(r, 450));
+        }
+
+        // 4. Check active session
+        const { data: { session } } = await supabase.auth.getSession();
+        if (isMounted) {
+          if (session) {
+            setHasSession(true);
+          } else {
+            setHasSession(false);
+          }
+          setLoading(false);
+        }
+      } catch (err) {
+        console.error('Error checking recovery session:', err);
+        if (isMounted) {
+          setHasSession(false);
+          setLoading(false);
+        }
+      }
+    };
+
+    initRecovery();
+
     return () => {
+      isMounted = false;
       subscription?.unsubscribe();
     };
   }, []);

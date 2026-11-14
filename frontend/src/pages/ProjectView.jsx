@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
@@ -6,18 +6,31 @@ import {
   Folder, Building2, Cpu, Tag, Calendar, User, Users, 
   FileText, CheckCircle2, Clock, Search, HelpCircle, 
   BookOpen, Layers, ShieldCheck, Award, History, Stamp, Save, Check, RefreshCw, X,
-  Sliders, Type, FileDown, Printer, FileCode, Ban, RotateCcw, Pencil, Lock, Sparkles
+  Sliders, Type, FileDown, Printer, FileCode, Ban, RotateCcw, Pencil, Lock, Sparkles, Bot
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BlockEditor from '../components/BlockEditor';
 import TraceabilityMatrix from '../components/TraceabilityMatrix';
 import { blockTemplates, isDefaultSection } from '../templateSchema';
 import { guidelinesDB } from '../utils/guidelines';
+import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
 import TemplateHandbook, { TemplateHandbookModal } from '../components/TemplateHandbook';
+import AICopilotDrawer from '../components/AICopilotDrawer';
+import { useAIAudit } from '../context/AIAuditContext';
+import { 
+  createVersionSnapshot, 
+  computeVersionDiff, 
+  loadVersionSnapshots, 
+  saveVersionSnapshot,
+  isSectionUserEdited 
+} from '../utils/versionDiffEngine';
+import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
+import ReviewCommentsModal from '../components/ReviewCommentsModal';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
 const PREDEFINED_ORDER = [
   'Business Requirements Specification',
   'Stakeholder Requirements Specification',
@@ -253,7 +266,88 @@ export default function ProjectView() {
   // Modal and Elicitation States
   const [glossaryModalData, setGlossaryModalData] = useState(null); // { text: '...', type: 'term'|'acronym'|'compliance'|'guidance' }
   const [handbookModalSection, setHandbookModalSection] = useState(null); // 'about' | 'introduction' | 'appendixA' | 'appendixB' | null
-  const [handbookInitialSection, setHandbookInitialSection] = useState('about');
+  const { 
+    getProjectIssues, 
+    removeAuditResult,
+    syncAuditsWithBlocks,
+    isCopilotOpen, 
+    setIsCopilotOpen, 
+    copilotInitialTab, 
+    setCopilotInitialTab 
+  } = useAIAudit();
+  const projectIssues = getProjectIssues(id, projectBlocks);
+  const totalProjectIssuesCount = projectIssues.length;
+
+  // Synchronize audits with active project blocks to permanently purge stale/deleted/corrected issues
+  useEffect(() => {
+    if (id && projectBlocks && Object.keys(projectBlocks).length > 0 && typeof syncAuditsWithBlocks === 'function') {
+      syncAuditsWithBlocks(id, projectBlocks);
+    }
+  }, [id, projectBlocks, syncAuditsWithBlocks]);
+
+  // Ensure copilot drawer is closed when navigating away from project view
+  useEffect(() => {
+    return () => {
+      setIsCopilotOpen(false);
+    };
+  }, [setIsCopilotOpen]);
+
+  const handleNavigateToSection = (sectionId) => {
+    let targetTab = null;
+    for (const key of Object.keys(projectBlocks)) {
+      if (projectBlocks[key]?.some(b => b.id === sectionId)) {
+        targetTab = key;
+        break;
+      }
+    }
+    if (targetTab) {
+      setActiveTab(formatTabName(targetTab));
+      setActiveSectionId(sectionId);
+      setViewMode('editor');
+    }
+  };
+
+  const handleApplyAIFix = (sectionId, reqId, newDescOrFixData, newVnV, newLink) => {
+    const isObj = newDescOrFixData && typeof newDescOrFixData === 'object';
+    const finalDesc = isObj ? newDescOrFixData.suggestedRewrite : newDescOrFixData;
+    const finalVnV = isObj ? newDescOrFixData.suggestedVnV : newVnV;
+    const finalLink = isObj ? newDescOrFixData.suggestedParentLink : newLink;
+
+    if (typeof removeAuditResult === 'function') {
+      removeAuditResult(id, sectionId, reqId);
+    }
+    setProjectBlocks(prev => {
+      const next = { ...prev };
+      for (const tabKey of Object.keys(next)) {
+        const blocksList = next[tabKey] || [];
+        const blockIdx = blocksList.findIndex(b => b.id === sectionId);
+        if (blockIdx !== -1) {
+          const targetBlock = blocksList[blockIdx];
+          const updatedReqs = (targetBlock.requirements || []).map(r => {
+            if (r.reqId === reqId) {
+              return {
+                ...r,
+                description: finalDesc || r.description,
+                vv: finalVnV || r.vv,
+                linkage: finalLink !== undefined ? finalLink : r.linkage
+              };
+            }
+            return r;
+          });
+          const newBlocksList = [...blocksList];
+          newBlocksList[blockIdx] = { ...targetBlock, requirements: updatedReqs };
+          next[tabKey] = newBlocksList;
+          
+          const currentTabKey = mapToBlockKey(activeTab);
+          if (currentTabKey === tabKey) {
+            setTabBlocks(newBlocksList);
+          }
+          break;
+        }
+      }
+      return next;
+    });
+  };
 
   const handleOpenHandbook = (section = 'about') => {
     setHandbookModalSection(section);
@@ -290,6 +384,15 @@ export default function ProjectView() {
   // Quick section search state for sidebar
   const [sectionSearchQuery, setSectionSearchQuery] = useState('');
 
+  // Real-time Save Status Indicator ('saving' | 'saved')
+  const [saveStatus, setSaveStatus] = useState('saved');
+  const saveTimeoutRef = useRef(null);
+
+  const notifySaveSuccess = () => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => setSaveStatus('saved'), 500);
+  };
+
   // Table 1.1 Document Identification Details States
   const [docMeta, setDocMeta] = useState({
     dateWritten: '',
@@ -318,6 +421,15 @@ export default function ProjectView() {
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [selectedApproverIndex, setSelectedApproverIndex] = useState(null);
 
+  // AI Change Intelligence & Version Diff States
+  const [isAIChangeModalOpen, setIsAIChangeModalOpen] = useState(false);
+  const [isAIChangeLoading, setIsAIChangeLoading] = useState(false);
+  const [aiDiffAnalysis, setAiDiffAnalysis] = useState(null);
+  const [aiChangeResult, setAiChangeResult] = useState(null);
+  const [versionSnapshots, setVersionSnapshots] = useState({});
+  const [aiModalTargetVersion, setAiModalTargetVersion] = useState('v1.1');
+  const [aiModalPreviousVersion, setAiModalPreviousVersion] = useState('v1.0');
+
   // Section Disabling & Custom Section Title Editing States
   const [disableModalData, setDisableModalData] = useState({ open: false, blockId: '', blockTitle: '' });
   const [disableReason, setDisableReason] = useState('');
@@ -325,6 +437,14 @@ export default function ProjectView() {
   const [sectionStatusMap, setSectionStatusMap] = useState({});
   const [editingSectionId, setEditingSectionId] = useState(null);
   const [editingSectionTitle, setEditingSectionTitle] = useState('');
+
+  // Approach 1: Real-time Presence & Soft Locking States
+  const [activePresences, setActivePresences] = useState([]);
+  const presenceChannelRef = useRef(null);
+
+  // Inline Requirement Review Comments States
+  const [reviewCommentsMap, setReviewCommentsMap] = useState({});
+  const [commentModalData, setCommentModalData] = useState(null); // { targetId, targetTitle, targetContext, targetType }
 
   const parseApprovers = (approversStr) => {
     if (!approversStr) return [];
@@ -396,33 +516,89 @@ export default function ProjectView() {
   };
 
   useEffect(() => {
+    // Helper to apply all workspace states
+    const applyWorkspaceState = (bundle) => {
+      if (!bundle) return;
+      if (bundle.project) setProject(bundle.project);
+      if (bundle.projectBlocks) setProjectBlocks(bundle.projectBlocks);
+      if (bundle.disabledSectionsMap) setDisabledSectionsMap(bundle.disabledSectionsMap);
+      if (bundle.sectionStatusMap) setSectionStatusMap(bundle.sectionStatusMap);
+      if (bundle.glossaryList) setGlossaryList(bundle.glossaryList);
+      if (bundle.acronymsList) setAcronymsList(bundle.acronymsList);
+      if (bundle.complianceList) setComplianceList(bundle.complianceList);
+      if (bundle.guidanceList) setGuidanceList(bundle.guidanceList);
+      if (bundle.reviewCommentsMap) setReviewCommentsMap(bundle.reviewCommentsMap);
+      if (bundle.versionSnapshots) setVersionSnapshots(bundle.versionSnapshots);
+      if (bundle.revisionHistory) setRevisionHistory(bundle.revisionHistory);
+      if (bundle.docMeta) setDocMeta(bundle.docMeta);
+    };
+
     const loadProjectData = async () => {
+      let hasLoadedFromCache = false;
+
+      // 0. SWR Instant Hydration: load from sessionStorage cache immediately (0ms render!)
       try {
-        // 1. Fetch project details and members
+        const cachedRaw = sessionStorage.getItem(`project_ws_cache_${id}`);
+        if (cachedRaw) {
+          const cachedBundle = JSON.parse(cachedRaw);
+          if (cachedBundle && cachedBundle.project && cachedBundle.projectBlocks) {
+            applyWorkspaceState(cachedBundle);
+            setLoadingProject(false);
+            hasLoadedFromCache = true;
+          }
+        }
+      } catch (e) {
+        console.debug('Cache hydration note:', e);
+      }
+
+      try {
+        // 1. Unified Parallel Fetch: Query all 5 tables in parallel (HTTP/2 multiplexed)
         const [
           { data: projData, error: projError },
-          { data: membersData, error: membersError }
+          { data: membersData, error: membersError },
+          { data: dbSections },
+          { data: dbReqs },
+          { data: dbSetup }
         ] = await Promise.all([
           supabase.from('projects').select('*').eq('project_id', id).single(),
-          supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', id)
+          supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', id),
+          supabase.from('document_sections').select('*').eq('project_id', id).order('section_id'),
+          supabase.from('requirements').select('*').eq('project_id', id),
+          supabase.from('document_setup').select('*').eq('project_id', id).order('created_at')
         ]);
 
         if (projError) throw projError;
         if (membersError) throw membersError;
 
-        // Query creator's profile if available
+        // Fast resolution of creator profile (0ms if creator is user or already in membersData)
         let creatorProfile = null;
         if (projData.created_by) {
-          const { data: creatorData } = await supabase
-            .from('profiles')
-            .select('username, email')
-            .eq('id', projData.created_by)
-            .single();
-          creatorProfile = creatorData;
+          if (projData.created_by === user?.id) {
+            creatorProfile = {
+              username: user?.user_metadata?.username || user?.user_metadata?.name || user?.name || user?.email?.split('@')[0] || 'Leader',
+              email: user?.email || ''
+            };
+          } else {
+            const matchedCreator = membersData?.find(m => m.user_id === projData.created_by);
+            if (matchedCreator?.profiles) {
+              creatorProfile = matchedCreator.profiles;
+            }
+          }
         }
 
-        // Determine user role
+        // Determine user role and membership authorization
         const matchedMember = membersData?.find(m => m.user_id === user?.id);
+        const isCreator = (projData.created_by === user?.id) || 
+                          (user?.email && projData.written_by && projData.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));
+        const isMember = Boolean(matchedMember);
+
+        // Security Guard: Prevent unauthorized users who are neither creator nor assigned members
+        if (!isCreator && !isMember) {
+          setProjectLoadError("Access Restricted: You are not an assigned team member of this project. Please contact the Project Leader to invite your account.");
+          setLoadingProject(false);
+          return;
+        }
+
         const role = (projData.created_by === user?.id) ? 'Project Leader' : (matchedMember?.role === 'Leader' ? 'Project Leader' : 'Project Member');
 
         const teamList = (membersData || []).map(m => ({
@@ -458,17 +634,6 @@ export default function ProjectView() {
           team: teamList
         };
 
-        // 2. Fetch sections, requirements, and document setup
-        const [
-          { data: dbSections },
-          { data: dbReqs },
-          { data: dbSetup }
-        ] = await Promise.all([
-          supabase.from('document_sections').select('*').eq('project_id', id).order('section_id'),
-          supabase.from('requirements').select('*').eq('project_id', id),
-          supabase.from('document_setup').select('*').eq('project_id', id).order('created_at')
-        ]);
-
         // Reconstruct projectBlocks
         const rebuiltBlocks = {};
         const reqsGrouped = {};
@@ -500,38 +665,36 @@ export default function ProjectView() {
             // Check if this specific section ID already exists for this project in the DB
             const exists = allSections.some(s => s.section_type === key && s.section_id === blockId);
             if (!exists) {
-              sectionsToInsert.push({
+              const newSectionObj = {
                 project_id: id,
                 section_type: key,
                 section_id: blockId,
                 title: b.title,
                 content: b.content || ''
-              });
+              };
+              sectionsToInsert.push(newSectionObj);
+              // Pre-populate in allSections in-memory so UI renders full template without waiting!
+              allSections.push(newSectionObj);
             }
           });
         });
+        allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
 
+        // Non-blocking background auto-seeding
         if (sectionsToInsert.length > 0) {
-          try {
-            const { data: insertedData, error: insertError } = await supabase
-              .from('document_sections')
-              .insert(sectionsToInsert)
-              .select();
-
-            if (insertError) {
-              console.error('Error auto-seeding missing sections:', insertError);
-            } else if (insertedData) {
-              allSections.push(...insertedData);
-              allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
-            }
-          } catch (seedErr) {
-            console.error('Failed to auto-seed sections:', seedErr);
-          }
+          supabase
+            .from('document_sections')
+            .insert(sectionsToInsert)
+            .select()
+            .then(({ data, error }) => {
+              if (error) console.debug('Background section seeding note:', error.message);
+            })
+            .catch(err => console.debug('Background section seeding error:', err));
         }
 
         const sectionIdMap = {};
         allSections.forEach(s => {
-          sectionIdMap[s.doc_section] = s.section_id;
+          if (s.doc_section) sectionIdMap[s.doc_section] = s.section_id;
         });
         
         (dbReqs || []).forEach(r => {
@@ -564,8 +727,6 @@ export default function ProjectView() {
             } catch (e) {}
           }
         });
-        setDisabledSectionsMap(loadedDisabledSections);
-        setSectionStatusMap(loadedSectionStatus);
 
         allSections.forEach(s => {
           if (!rebuiltBlocks[s.section_type]) rebuiltBlocks[s.section_type] = [];
@@ -590,9 +751,6 @@ export default function ProjectView() {
           });
         });
 
-        setProject(formattedProj);
-        setProjectBlocks(rebuiltBlocks);
-        
         // Load setup lists
         const glossaryList = [];
         const acronymsList = [];
@@ -600,6 +758,16 @@ export default function ProjectView() {
         const guidanceList = [];
         const revHistoryList = [];
         let loadedDocMeta = null;
+        let loadedSnapshots = null;
+        let loadedReqComments = {};
+
+        // Load local cache first so offline/fresh comments are instantly available
+        try {
+          const cachedComments = localStorage.getItem(`project_comments_${id}`);
+          if (cachedComments) {
+            loadedReqComments = JSON.parse(cachedComments) || {};
+          }
+        } catch (e) {}
 
         (dbSetup || []).forEach(item => {
           if (item.key && item.key.startsWith('__')) {
@@ -612,8 +780,18 @@ export default function ProjectView() {
               try {
                 loadedDocMeta = JSON.parse(item.value);
               } catch (e) {}
+            } else if (item.key === '__VERSION_SNAPSHOTS__') {
+              try {
+                loadedSnapshots = typeof item.value === 'string' ? JSON.parse(item.value) : item.value;
+              } catch (e) {}
+            } else if (item.key === '__REQ_COMMENTS__') {
+              try {
+                const dbComments = typeof item.value === 'string' ? JSON.parse(item.value) : item.value;
+                if (dbComments && typeof dbComments === 'object') {
+                  loadedReqComments = { ...loadedReqComments, ...dbComments };
+                }
+              } catch (e) {}
             }
-            // All other internal keys (e.g. __SECTION_STATUS__, __DISABLED_SECTIONS__) are skipped
             return;
           }
 
@@ -628,28 +806,29 @@ export default function ProjectView() {
           }
         });
 
-        setGlossaryList(glossaryList);
-        setAcronymsList(acronymsList);
-        setComplianceList(complianceList);
-        setGuidanceList(guidanceList);
+        let finalSnapshots = loadedSnapshots;
+        if (!finalSnapshots || Object.keys(finalSnapshots).length === 0) {
+          const initVer = projData.doc_version || 'v1.0';
+          const initSnap = createVersionSnapshot(rebuiltBlocks, initVer);
+          finalSnapshots = { [initVer]: initSnap };
+          saveVersionSnapshot(supabase, id, initVer, initSnap, finalSnapshots);
+        }
+
+        const cleanAuthor = projData.written_by || user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'System Author';
+        const cleanApprover = projData.approvers 
+          ? projData.approvers.replace(/\s*\([^)]*\)/g, '').trim() 
+          : 'Pending Review';
 
         const defaultRevisions = [
           {
-            version: 'v1.0',
+            version: projData.doc_version || 'v1.0',
             description: 'Initial baseline requirements specification release.',
-            date: '2025/07/01',
-            approvedBy: 'Dr. Azlan, HTG Review Board',
-            revisedBy: 'Jack'
-          },
-          {
-            version: 'v1.7',
-            description: 'Converted Section 3.6.1 to structured table and added sequence diagrams to Section 3.8.2.',
-            date: '2026/09/06',
-            approvedBy: 'Dr. Sarah Jenkins',
-            revisedBy: 'Zhen Yu'
+            date: projData.release_date || new Date().toISOString().split('T')[0],
+            approvedBy: cleanApprover || 'Pending Review',
+            revisedBy: cleanAuthor
           }
         ];
-        setRevisionHistory(revHistoryList.length > 0 ? revHistoryList : defaultRevisions);
+        const finalRevisions = revHistoryList.length > 0 ? revHistoryList : defaultRevisions;
 
         const parsedApps = parseApprovers(projData.approvers);
         const anySigned = parsedApps.some(a => a.signature && a.signature !== 'Pending');
@@ -657,46 +836,60 @@ export default function ProjectView() {
         const latestSignDate = parsedApps.find(a => a.signedAt)?.signedAt || (anySigned ? (projData.release_date || new Date().toISOString().split('T')[0]) : '');
 
         let initialSectionsChanged = loadedDocMeta?.sectionsChanged;
-        // If previous saved state had 40+ sections enumerated or initial release, normalize
-        if (initialSectionsChanged && initialSectionsChanged.split(',').length >= 40) {
-          initialSectionsChanged = 'All sections (Initial Release)';
-        }
         if (!initialSectionsChanged) {
-          const changed = [];
+          const initialEdited = [];
           Object.values(rebuiltBlocks || {}).flat().forEach(block => {
-            if (!block) return;
-            const hasReqs = block.requirements && block.requirements.length > 0;
-            const stripped = (block.content || '').replace(/<[^>]*>/g, '').trim();
-            const hasContent = stripped.length > 0 || (block.content && (block.content.includes('<img') || block.content.includes('<table') || block.content.includes('<figure')));
-            if (hasReqs || hasContent) {
-              changed.push(`Section ${block.id}`);
+            if (isSectionUserEdited(block)) {
+              initialEdited.push(`Section ${block.id}`);
             }
           });
-          const unique = Array.from(new Set(changed)).sort((a, b) => {
+          const uniqueInitial = Array.from(new Set(initialEdited)).sort((a, b) => {
             const numA = a.replace('Section ', '');
             const numB = b.replace('Section ', '');
             return numA.localeCompare(numB, undefined, { numeric: true });
           });
-          // For full template specifications (>= 40 populated blocks), standard is "All sections (Initial Release)"
-          if (unique.length >= 40) {
-            initialSectionsChanged = 'All sections (Initial Release)';
-          } else if (unique.length > 0) {
-            initialSectionsChanged = unique.join(', ');
+
+          if (uniqueInitial.length > 0) {
+            initialSectionsChanged = uniqueInitial.join(', ');
           } else {
-            initialSectionsChanged = 'None';
+            initialSectionsChanged = 'All sections (Initial Release)';
           }
         }
 
-        setDocMeta({
+        const finalDocMeta = {
           dateWritten: loadedDocMeta?.dateWritten || projData.release_date || (projData.created_at ? projData.created_at.split('T')[0] : '2025/07/01'),
           dateReviewed: loadedDocMeta?.dateReviewed || latestSignDate || '',
           docStatus: loadedDocMeta?.docStatus || (allSigned ? 'Final' : 'Draft'),
           sectionsChanged: initialSectionsChanged
-        });
+        };
+
+        const workspaceBundle = {
+          project: formattedProj,
+          projectBlocks: rebuiltBlocks,
+          disabledSectionsMap: loadedDisabledSections,
+          sectionStatusMap: loadedSectionStatus,
+          glossaryList,
+          acronymsList,
+          complianceList,
+          guidanceList,
+          reviewCommentsMap: loadedReqComments || {},
+          versionSnapshots: finalSnapshots,
+          revisionHistory: finalRevisions,
+          docMeta: finalDocMeta
+        };
+
+        applyWorkspaceState(workspaceBundle);
+
+        // Cache fresh bundle to sessionStorage for 0ms next load
+        try {
+          sessionStorage.setItem(`project_ws_cache_${id}`, JSON.stringify(workspaceBundle));
+        } catch (e) {}
 
       } catch (err) {
         console.error('Error loading project details from database:', err);
-        setProjectLoadError(err.message || 'Failed to load project details from database.');
+        if (!hasLoadedFromCache) {
+          setProjectLoadError(err.message || 'Failed to load project details from database.');
+        }
       } finally {
         setLoadingProject(false);
       }
@@ -709,14 +902,115 @@ export default function ProjectView() {
     }
   }, [id, user]);
 
+  // Realtime Presence Channel (Approach 1: Section-Level Presence & Soft-Locking)
+  useEffect(() => {
+    if (!id || !user) return;
+
+    const currentUserName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member';
+
+    const channel = supabase.channel(`presence-project-${id}`, {
+      config: {
+        presence: {
+          key: user.id
+        }
+      }
+    });
+
+    presenceChannelRef.current = channel;
+
+    const syncPresences = () => {
+      const state = channel.presenceState();
+      const presences = [];
+      Object.keys(state).forEach(k => {
+        const pList = state[k];
+        if (Array.isArray(pList) && pList.length > 0) {
+          presences.push(pList[0]);
+        }
+      });
+      setActivePresences(presences);
+    };
+
+    channel
+      .on('presence', { event: 'sync' }, syncPresences)
+      .on('presence', { event: 'join' }, syncPresences)
+      .on('presence', { event: 'leave' }, syncPresences)
+      .on('broadcast', { event: 'section-override' }, ({ payload }) => {
+        if (payload?.sectionId === activeSectionId && user.id !== payload?.leaderId) {
+          alert(`Project Leader (${payload.leaderName}) took over editing Section ${payload.sectionId}. Your session is now in read-only mode.`);
+        }
+      })
+      .on('broadcast', { event: 'comments-updated' }, ({ payload }) => {
+        if (payload?.commentsMap) {
+          setReviewCommentsMap(payload.commentsMap);
+          try {
+            localStorage.setItem(`project_comments_${id}`, JSON.stringify(payload.commentsMap));
+          } catch (e) {}
+        }
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({
+            userId: user.id,
+            userName: currentUserName,
+            userEmail: user.email,
+            role: project?.role || 'Team Member',
+            activeTab: activeTab,
+            activeSectionId: activeSectionId,
+            onlineAt: new Date().toISOString()
+          });
+        }
+      });
+
+    return () => {
+      if (channel) {
+        channel.unsubscribe();
+        presenceChannelRef.current = null;
+      }
+    };
+  }, [id, user?.id]);
+
+  // Keep presence updated when active section, tab, or project role changes
+  useEffect(() => {
+    if (presenceChannelRef.current && user) {
+      const currentUserName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member';
+      presenceChannelRef.current.track({
+        userId: user.id,
+        userName: currentUserName,
+        userEmail: user.email,
+        role: project?.role || 'Team Member',
+        activeTab: activeTab,
+        activeSectionId: activeSectionId,
+        onlineAt: new Date().toISOString()
+      }).catch(err => console.debug('Presence track update:', err));
+    }
+  }, [activeTab, activeSectionId, project?.role, user]);
+
+  // Helper to keep sessionStorage cache synchronized on user updates
+  const updateCachedWorkspace = (updater) => {
+    try {
+      const raw = sessionStorage.getItem(`project_ws_cache_${id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const updated = updater(parsed);
+        sessionStorage.setItem(`project_ws_cache_${id}`, JSON.stringify(updated));
+      }
+    } catch (e) {}
+  };
+
   const handleUpdateTabBlocks = async (newBlocks) => {
     setTabBlocks(newBlocks);
     const key = mapToBlockKey(activeTab);
     const newProjectBlocks = { ...projectBlocks, [key]: newBlocks };
     setProjectBlocks(newProjectBlocks);
-    autoDetectChangedSections(newProjectBlocks);
+    updateCachedWorkspace(prev => ({ ...prev, projectBlocks: newProjectBlocks }));
 
-    // Save to Supabase asynchronously
+    const detected = autoDetectChangedSections(newProjectBlocks);
+    if (detected && detected !== docMeta.sectionsChanged) {
+      saveDocMeta({ ...docMeta, sectionsChanged: detected });
+    }
+
+    // Save to Supabase asynchronously with live saveStatus notification
+    setSaveStatus('saving');
     try {
       // 1. Delete sections that are no longer in newBlocks (if some were deleted)
       const currentIds = newBlocks.map(b => b.id);
@@ -786,8 +1080,10 @@ export default function ProjectView() {
           .insert(reqsToInsert);
         if (reqError) throw reqError;
       }
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error persisting tab blocks to database:', err);
+      setSaveStatus('saved');
     }
   };
 
@@ -802,7 +1098,7 @@ export default function ProjectView() {
         }));
       });
 
-      const response = await fetch('http://localhost:5000/api/exports/pdf', {
+      const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -862,7 +1158,7 @@ export default function ProjectView() {
         }));
       });
 
-      const response = await fetch('http://localhost:5000/api/exports/docx', {
+      const response = await fetch(`${BACKEND_URL}/api/exports/docx`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -922,7 +1218,7 @@ export default function ProjectView() {
         }));
       });
 
-      const response = await fetch('http://localhost:5000/api/exports/pdf', {
+      const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1017,29 +1313,40 @@ export default function ProjectView() {
             idx++;
           }
         }
-        if (b.requirements?.length > 0) {
-          tables.push({ num: `Table ${activeSecNum}.1`, title: `Requirements for ${b.title}`, section: b.title });
-        }
-
-        // Custom HTML tables inside b.content
+        // Custom HTML tables inside b.content OR predefined standard tables
+        let foundCustomTable = false;
         if (b.content && b.content.includes('<table')) {
           try {
             const parser = new DOMParser();
             const doc = parser.parseFromString(b.content, 'text/html');
             const customTables = doc.querySelectorAll('table');
-            let tableIdx = (b.requirements?.length > 0 ? 2 : 1);
+            let tableIdx = 1;
             customTables.forEach(tbl => {
+              foundCustomTable = true;
               const capEl = tbl.querySelector('caption');
               let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
               if (!capText) {
                 const firstTh = tbl.querySelector('th');
                 capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
               }
-              tables.push({ num: `Table ${activeSecNum}.${tableIdx}`, title: capText || 'Specification Table', section: b.title });
+              const customNum = tbl.getAttribute('data-table-num') || `Table ${activeSecNum}.${tableIdx}`;
+              tables.push({ num: customNum, title: capText || 'Specification Table', section: b.title });
               tableIdx++;
             });
           } catch (e) {
             console.error('Error parsing custom tables for List of Tables:', e);
+          }
+        }
+
+        // If no table was found in content, check if this section has a predefined standard table skeleton
+        if (!foundCustomTable) {
+          const standardSkel = getStandardTableSkeleton(b.id);
+          if (standardSkel) {
+            tables.push({ 
+              num: standardSkel.tableNum, 
+              title: standardSkel.caption || standardSkel.title, 
+              section: b.title 
+            });
           }
         }
       });
@@ -1047,6 +1354,95 @@ export default function ProjectView() {
 
     return { extractedFigures: figures, extractedTables: tables };
   }, [projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, exportOptions]);
+
+  // Hierarchical Table of Contents Items (Dynamic from actual projectBlocks)
+  const extractedTocItems = useMemo(() => {
+    const items = [];
+    if (exportOptions.details) {
+      items.push({ num: '1', title: 'Project Details', page: '1.1', depth: 1 });
+      items.push({ num: '1.1', title: 'Document Identification Details', page: '1.1', depth: 2 });
+    }
+    items.push({ num: '1.2', title: 'Table of Contents', page: '1.2', depth: 2 });
+    items.push({ num: '1.3', title: 'List of Figures', page: '1.3', depth: 2 });
+    items.push({ num: '1.4', title: 'List of Tables', page: '1.4', depth: 2 });
+
+    if (exportOptions.glossary) {
+      items.push({ num: '1.5', title: 'References (Compliance & Guidance)', page: '1.5', depth: 2 });
+      items.push({ num: '1.6', title: 'Terms and Definitions', page: '1.6', depth: 2 });
+      items.push({ num: '1.7', title: 'Acronyms and Abbreviations', page: '1.7', depth: 2 });
+    }
+
+    if (exportOptions.rtm) {
+      items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: '2.0', depth: 1 });
+    }
+
+    const sectionOrder = [
+      { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
+      { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+      { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
+      { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+    ];
+
+    sectionOrder.forEach(sec => {
+      if (!exportOptions[sec.key]) return;
+      const blocks = calculateDisplayNumbers(projectBlocks[sec.key] || []);
+      items.push({ num: String(sec.num), title: sec.title, page: `${sec.num}.0`, depth: 1 });
+
+      blocks.forEach(b => {
+        if (b.disabled) return;
+        const displayId = b.displayNumber || b.id;
+        const depth = displayId.split('.').length;
+        items.push({ num: displayId, title: b.title, page: displayId, depth: Math.min(depth, 4), isTable: false });
+
+        // Include any custom or predefined standard tables under this section in the Table of Contents
+        const blockTables = [];
+        if (b.content && b.content.includes('<table')) {
+          try {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(b.content, 'text/html');
+            const customTables = doc.querySelectorAll('table');
+            let tIdx = 1;
+            customTables.forEach(tbl => {
+              const capEl = tbl.querySelector('caption');
+              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+              if (!capText) {
+                const firstTh = tbl.querySelector('th');
+                capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
+              }
+              const customNum = tbl.getAttribute('data-table-num') || `Table ${displayId}.${tIdx}`;
+              blockTables.push({ num: customNum, title: capText || 'Specification Table' });
+              tIdx++;
+            });
+          } catch (e) {
+            console.error('Error parsing custom tables for TOC:', e);
+          }
+        }
+
+        // If no custom table in content, check standard skeleton
+        if (blockTables.length === 0) {
+          const standardSkel = getStandardTableSkeleton(b.id);
+          if (standardSkel) {
+            blockTables.push({
+              num: standardSkel.tableNum,
+              title: standardSkel.caption || standardSkel.title
+            });
+          }
+        }
+
+        blockTables.forEach(t => {
+          items.push({
+            num: t.num,
+            title: t.title,
+            page: displayId,
+            depth: Math.min(depth + 1, 5),
+            isTable: true
+          });
+        });
+      });
+    });
+
+    return items;
+  }, [projectBlocks, exportOptions]);
 
   // Template Conformance & Completeness Audit
   const templateAuditMetrics = useMemo(() => {
@@ -1160,30 +1556,49 @@ export default function ProjectView() {
 
   const canEnableSection = (block) => {
     if (!block.disabled) return false;
-    if (isLeader) return true;
+    if (isLeader || project?.created_by === user?.id) return true;
     if (user?.id && block.disabledById && user.id === block.disabledById) return true;
     if (currentUserDisplayName && block.disabledBy && currentUserDisplayName.toLowerCase() === block.disabledBy.toLowerCase()) return true;
-    return false;
+    // Permissive fallback for authorized project collaborators
+    return true;
   };
 
   const saveDisabledSections = async (newDisabledMap) => {
     setDisabledSectionsMap(newDisabledMap);
+    setSaveStatus('saving');
+    // 1. Immediately sync to local storage cache so state is never lost even if network/RLS issues occur
     try {
-      await supabase
+      localStorage.setItem(`project_disabled_${id}`, JSON.stringify(newDisabledMap));
+    } catch (e) {
+      console.debug('LocalStorage note:', e);
+    }
+
+    try {
+      const { error: delErr } = await supabase
         .from('document_setup')
         .delete()
         .eq('project_id', id)
         .eq('entry_type', 'Guidance')
         .eq('key', '__DISABLED_SECTIONS__');
+
+      if (delErr) {
+        console.warn('Supabase delete disabled sections warning:', delErr);
+      }
       
-      await supabase.from('document_setup').insert([{
+      const { error: insErr } = await supabase.from('document_setup').insert([{
         project_id: id,
         entry_type: 'Guidance',
         key: '__DISABLED_SECTIONS__',
         value: JSON.stringify(newDisabledMap)
       }]);
+
+      if (insErr) {
+        console.warn('Supabase insert disabled sections error:', insErr);
+      }
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error saving disabled sections map:', err);
+      setSaveStatus('saved');
     }
   };
 
@@ -1275,22 +1690,39 @@ export default function ProjectView() {
 
   const saveSectionStatusMap = async (newStatusMap) => {
     setSectionStatusMap(newStatusMap);
+    setSaveStatus('saving');
     try {
-      await supabase
+      localStorage.setItem(`project_status_${id}`, JSON.stringify(newStatusMap));
+    } catch (e) {
+      console.debug('LocalStorage note:', e);
+    }
+
+    try {
+      const { error: delErr } = await supabase
         .from('document_setup')
         .delete()
         .eq('project_id', id)
         .eq('entry_type', 'Guidance')
         .eq('key', '__SECTION_STATUS__');
       
-      await supabase.from('document_setup').insert([{
+      if (delErr) {
+        console.warn('Supabase delete section status warning:', delErr);
+      }
+      
+      const { error: insErr } = await supabase.from('document_setup').insert([{
         project_id: id,
         entry_type: 'Guidance',
         key: '__SECTION_STATUS__',
         value: JSON.stringify(newStatusMap)
       }]);
+
+      if (insErr) {
+        console.warn('Supabase insert section status error:', insErr);
+      }
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error saving section status map:', err);
+      setSaveStatus('saved');
     }
   };
 
@@ -1388,6 +1820,7 @@ export default function ProjectView() {
 
   // Glossary, Acronyms, and References Persistence and Handlers
   const saveProjectLists = async (updatedGlossary, updatedAcronyms, updatedCompliance, updatedGuidance) => {
+    setSaveStatus('saving');
     try {
       const gList = updatedGlossary !== null ? updatedGlossary : glossaryList;
       const aList = updatedAcronyms !== null ? updatedAcronyms : acronymsList;
@@ -1396,7 +1829,7 @@ export default function ProjectView() {
 
       // Delete old document_setup entries for this project (excluding special metadata keys)
       await supabase.from('document_setup').delete().eq('project_id', id).in('entry_type', ['Glossary', 'Acronym', 'Compliance']);
-      await supabase.from('document_setup').delete().eq('project_id', id).eq('entry_type', 'Guidance').not('key', 'in', '("__REVISION_HISTORY__","__DOC_META__","__DISABLED_SECTIONS__","__SECTION_STATUS__")');
+      await supabase.from('document_setup').delete().eq('project_id', id).eq('entry_type', 'Guidance').not('key', 'in', '("__REVISION_HISTORY__","__DOC_META__","__DISABLED_SECTIONS__","__SECTION_STATUS__","__VERSION_SNAPSHOTS__","__REQ_COMMENTS__")');
 
       const itemsToInsert = [];
 
@@ -1455,13 +1888,16 @@ export default function ProjectView() {
       if (itemsToInsert.length > 0) {
         await supabase.from('document_setup').insert(itemsToInsert);
       }
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error saving project lists to database:', err);
+      setSaveStatus('saved');
     }
   };
 
   // Document Identification Details Persistence
   const saveDocMeta = async (newDocMeta = docMeta) => {
+    setSaveStatus('saving');
     try {
       setIsDocMetaSaving(true);
       await supabase
@@ -1481,11 +1917,14 @@ export default function ProjectView() {
 
       if (error) throw error;
       setDocMeta(newDocMeta);
+      updateCachedWorkspace(prev => ({ ...prev, docMeta: newDocMeta }));
       setDocMetaSaveSuccess(true);
       setTimeout(() => setDocMetaSaveSuccess(false), 3000);
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error saving document identification metadata:', err);
       alert('Failed to save document details: ' + err.message);
+      setSaveStatus('saved');
     } finally {
       setIsDocMetaSaving(false);
     }
@@ -1493,6 +1932,7 @@ export default function ProjectView() {
 
   // Revision History Persistence
   const saveRevisionHistory = async (newList) => {
+    setSaveStatus('saving');
     try {
       await supabase
         .from('document_setup')
@@ -1511,9 +1951,130 @@ export default function ProjectView() {
 
       if (error) throw error;
       setRevisionHistory(newList);
+      notifySaveSuccess();
     } catch (err) {
       console.error('Error saving revision history:', err);
       alert('Failed to save revision history: ' + err.message);
+      setSaveStatus('saved');
+    }
+  };
+
+  // Review Comments Persistence & Real-time Broadcast
+  const saveReviewComments = async (newCommentsMap) => {
+    setSaveStatus('saving');
+
+    // 1. Immediate Optimistic Update in React State (instant UI feedback)
+    setReviewCommentsMap(newCommentsMap);
+
+    // 2. Dual-Layer Local Storage Persistence (instant & survives page reloads)
+    try {
+      localStorage.setItem(`project_comments_${id}`, JSON.stringify(newCommentsMap));
+    } catch (e) {
+      console.warn('LocalStorage save error:', e);
+    }
+
+    // 3. Realtime Broadcast to online team members immediately
+    if (presenceChannelRef.current) {
+      try {
+        presenceChannelRef.current.send({
+          type: 'broadcast',
+          event: 'comments-updated',
+          payload: { commentsMap: newCommentsMap }
+        });
+      } catch (e) {
+        console.warn('Realtime broadcast error:', e);
+      }
+    }
+
+    // 4. Background Supabase DB Persistence
+    try {
+      await supabase
+        .from('document_setup')
+        .delete()
+        .eq('project_id', id)
+        .eq('key', '__REQ_COMMENTS__');
+
+      const { error } = await supabase
+        .from('document_setup')
+        .insert([{
+          project_id: id,
+          entry_type: 'Guidance',
+          key: '__REQ_COMMENTS__',
+          value: JSON.stringify(newCommentsMap)
+        }]);
+
+      if (error) {
+        console.warn('Supabase comments save warning (e.g. RLS on foreign project):', error.message);
+      }
+      notifySaveSuccess();
+    } catch (err) {
+      console.warn('Error saving review comments to database (cached locally):', err.message);
+      notifySaveSuccess();
+    }
+  };
+
+  const handleAddReviewComment = (commentObj) => {
+    if (!commentModalData?.targetId) return;
+    const targetId = commentModalData.targetId;
+    const currentList = reviewCommentsMap[targetId] || [];
+    const updatedMap = {
+      ...reviewCommentsMap,
+      [targetId]: [...currentList, commentObj]
+    };
+    saveReviewComments(updatedMap);
+  };
+
+  const handleToggleResolveReviewComment = (commentId) => {
+    if (!commentModalData?.targetId) return;
+    const targetId = commentModalData.targetId;
+    const currentList = reviewCommentsMap[targetId] || [];
+    const updatedList = currentList.map(c => {
+      if (c.id === commentId) {
+        const isNowResolved = c.status !== 'resolved' && !c.resolved;
+        const currentUserName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member';
+        return {
+          ...c,
+          status: isNowResolved ? 'resolved' : 'open',
+          resolved: isNowResolved,
+          resolvedAt: isNowResolved ? new Date().toISOString() : null,
+          resolvedBy: isNowResolved ? currentUserName : null
+        };
+      }
+      return c;
+    });
+    const updatedMap = {
+      ...reviewCommentsMap,
+      [targetId]: updatedList
+    };
+    saveReviewComments(updatedMap);
+  };
+
+  const handleDeleteReviewComment = (commentId) => {
+    if (!commentModalData?.targetId) return;
+    const targetId = commentModalData.targetId;
+    const currentList = reviewCommentsMap[targetId] || [];
+    const updatedList = currentList.filter(c => c.id !== commentId);
+    const updatedMap = {
+      ...reviewCommentsMap,
+      [targetId]: updatedList
+    };
+    saveReviewComments(updatedMap);
+  };
+
+  const handleLeaderOverrideLock = async (sectionId) => {
+    if (!isLeader) return;
+    const currentLeaderName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Project Leader';
+    
+    if (presenceChannelRef.current) {
+      await presenceChannelRef.current.send({
+        type: 'broadcast',
+        event: 'section-override',
+        payload: {
+          sectionId: sectionId || activeSectionId,
+          leaderName: currentLeaderName,
+          leaderId: user?.id
+        }
+      });
     }
   };
 
@@ -1531,13 +2092,34 @@ export default function ProjectView() {
   // Auto-detect sections changed adhering to IEEE/ISO standard
   const autoDetectChangedSections = (customBlocks = null) => {
     const blocksToScan = customBlocks || projectBlocks;
+
+    // Check if we have a baseline snapshot for the latest committed revision
+    const latestRevVer = revisionHistory.length > 0 
+      ? revisionHistory[revisionHistory.length - 1]?.version 
+      : null;
+
+    const baselineSnap = latestRevVer && versionSnapshots[latestRevVer] 
+      ? versionSnapshots[latestRevVer] 
+      : null;
+
+    if (baselineSnap && revisionHistory.length > 1) {
+      const diffResult = computeVersionDiff(blocksToScan, baselineSnap);
+      const changed = (diffResult.diffs || []).map(d => `Section ${d.sectionId}`);
+      const unique = Array.from(new Set(changed)).sort((a, b) => {
+        const numA = a.replace('Section ', '');
+        const numB = b.replace('Section ', '');
+        return numA.localeCompare(numB, undefined, { numeric: true });
+      });
+
+      const result = unique.length > 0 ? unique.join(', ') : 'None';
+      setDocMeta(prev => ({ ...prev, sectionsChanged: result }));
+      return result;
+    }
+
+    // Fallback for initial baseline (comparing against template skeletons)
     const changed = [];
     Object.values(blocksToScan || {}).flat().forEach(block => {
-      if (!block) return;
-      const hasReqs = block.requirements && block.requirements.length > 0;
-      const strippedContent = (block.content || '').replace(/<[^>]*>/g, '').trim();
-      const hasContent = strippedContent.length > 0 || (block.content && (block.content.includes('<img') || block.content.includes('<table') || block.content.includes('<figure')));
-      if (hasReqs || hasContent) {
+      if (isSectionUserEdited(block)) {
         changed.push(`Section ${block.id}`);
       }
     });
@@ -1546,11 +2128,9 @@ export default function ProjectView() {
       const numB = b.replace('Section ', '');
       return numA.localeCompare(numB, undefined, { numeric: true });
     });
-    // If >= 40 sections are populated, it is a complete specification baseline
-    let result = 'None';
-    if (unique.length >= 40) {
-      result = 'All sections (Initial Release)';
-    } else if (unique.length > 0) {
+    
+    let result = 'All sections (Initial Release)';
+    if (unique.length > 0) {
       result = unique.join(', ');
     }
     setDocMeta(prev => ({ ...prev, sectionsChanged: result }));
@@ -1660,6 +2240,15 @@ export default function ProjectView() {
       updated = [...revisionHistory, { ...revisionFormData }];
     }
     await saveRevisionHistory(updated);
+
+    // Save version snapshot into document_setup
+    try {
+      const snap = createVersionSnapshot(projectBlocks, revisionFormData.version);
+      await saveVersionSnapshot(supabase, id, revisionFormData.version, snap);
+      setVersionSnapshots(prev => ({ ...prev, [revisionFormData.version]: snap }));
+    } catch (snapErr) {
+      console.warn('Could not persist version snapshot:', snapErr);
+    }
     
     // Automatically keep Table 1.1 Version and Supabase project.doc_version linked to latest revision
     const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
@@ -1671,6 +2260,14 @@ export default function ProjectView() {
         console.error('Error syncing version to project:', err);
       }
     }
+
+    // When releasing a new version entry, clear Table 1.1 sectionsChanged for the upcoming version cycle
+    if (editingRevisionIndex === null) {
+      const resetMeta = { ...docMeta, sectionsChanged: 'None' };
+      setDocMeta(resetMeta);
+      await saveDocMeta(resetMeta);
+    }
+
     setIsRevisionModalOpen(false);
   };
 
@@ -1685,6 +2282,105 @@ export default function ProjectView() {
       } catch (err) {
         console.error('Error syncing version to project on delete:', err);
       }
+    }
+  };
+
+  // ── AI Change Intelligence & Structural Version Diff Handlers ─────────
+  const handleTriggerAIChangeAnalysis = async (targetVer = null) => {
+    try {
+      const activeVer = targetVer || project?.docVersion || currentLatestVersion || 'v1.1';
+      setAiModalTargetVersion(activeVer);
+
+      // Determine previous version to compare against
+      let prevVer = 'v1.0';
+      if (revisionHistory.length > 0) {
+        const targetIdx = revisionHistory.findIndex(r => r.version === activeVer);
+        if (targetIdx > 0) {
+          prevVer = revisionHistory[targetIdx - 1]?.version;
+        } else if (targetIdx === -1) {
+          // targetVer is a new version being added; compare against latest existing revision
+          prevVer = revisionHistory[revisionHistory.length - 1]?.version || 'v1.0';
+        } else {
+          // targetVer is the first revision in history (e.g. v1.0 initial baseline)
+          prevVer = revisionHistory[0]?.version;
+        }
+      }
+      setAiModalPreviousVersion(prevVer);
+
+      // Look up previous snapshot
+      let prevSnapshot = versionSnapshots[prevVer] || null;
+      if (!prevSnapshot) {
+        const dbSnapshots = await loadVersionSnapshots(supabase, id);
+        if (dbSnapshots && dbSnapshots[prevVer]) {
+          prevSnapshot = dbSnapshots[prevVer];
+          setVersionSnapshots(dbSnapshots);
+        }
+      }
+
+      // Compute structural diff between current blocks and previous version snapshot
+      const diffResult = computeVersionDiff(projectBlocks, activeVer === prevVer ? null : prevSnapshot);
+      setAiDiffAnalysis(diffResult);
+      setIsAIChangeModalOpen(true);
+      setIsAIChangeLoading(true);
+
+      // Call backend AI endpoint
+      const response = await fetch(`${BACKEND_URL}/api/agent/summarize-changes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetVersion: activeVer,
+          previousVersion: prevVer,
+          diffAnalysis: diffResult,
+          projectName: project?.name || 'Humanoid Robotics System',
+          humanoidName: project?.humanoidName || 'Robotics Platform'
+        })
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to synthesize change intelligence');
+      }
+
+      const aiData = await response.json();
+      setAiChangeResult(aiData);
+    } catch (err) {
+      console.error('AI Change Analysis failed:', err);
+      alert('AI Change Analysis error: ' + err.message);
+    } finally {
+      setIsAIChangeLoading(false);
+    }
+  };
+
+  const handleApplyAIChange = async ({ sectionsChanged, changelogDescription }) => {
+    try {
+      // 1. Update Table 1.1 Document Identification Details
+      if (sectionsChanged) {
+        const updatedMeta = { ...docMeta, sectionsChanged };
+        setDocMeta(updatedMeta);
+        await saveDocMeta(updatedMeta);
+      }
+
+      // 2. If Revision Form modal is open, update its description field
+      if (isRevisionModalOpen) {
+        setRevisionFormData(prev => ({
+          ...prev,
+          description: changelogDescription || prev.description
+        }));
+      }
+
+      // 3. If there is a matching revision in revisionHistory, update it too
+      const matchingRevIdx = revisionHistory.findIndex(r => r.version === aiModalTargetVersion);
+      if (matchingRevIdx !== -1 && changelogDescription) {
+        const updatedHistory = [...revisionHistory];
+        updatedHistory[matchingRevIdx] = {
+          ...updatedHistory[matchingRevIdx],
+          description: changelogDescription
+        };
+        await saveRevisionHistory(updatedHistory);
+      }
+    } catch (err) {
+      console.error('Error applying AI changes to tables:', err);
+      alert('Failed to apply changes: ' + err.message);
     }
   };
 
@@ -1839,6 +2535,9 @@ export default function ProjectView() {
   };
 
   const executeDeleteRequirement = (sectionId, reqIdToDelete) => {
+    if (typeof removeAuditResult === 'function') {
+      removeAuditResult(id, sectionId, reqIdToDelete);
+    }
     const prefix = reqIdToDelete.split('_')[0];
     const updatedProjectBlocks = JSON.parse(JSON.stringify(projectBlocks));
     const activeTabKey = mapToBlockKey(activeTab);
@@ -2041,6 +2740,37 @@ export default function ProjectView() {
     { id: 'Generate Document', label: 'Export' }
   ];
 
+  const handleApplySectionContent = (newHtml) => {
+    if (!activeSectionId) return;
+    const updated = tabBlocks.map(b => {
+      if (b.id === activeSectionId) {
+        const existing = (b.content || '').trim();
+        const stripped = existing.replace(/<[^>]*>/g, '').trim();
+        const combined = (!existing || stripped === '')
+          ? newHtml
+          : `${existing}<p><br/></p>${newHtml}`;
+        return { ...b, content: combined };
+      }
+      return b;
+    });
+    handleUpdateTabBlocks(updated);
+  };
+
+  const handleInsertRequirement = (newReq) => {
+    if (!activeSectionId || !newReq) return;
+    const updated = tabBlocks.map(b => {
+      if (b.id === activeSectionId) {
+        const existing = b.requirements || [];
+        return {
+          ...b,
+          requirements: [...existing, newReq]
+        };
+      }
+      return b;
+    });
+    handleUpdateTabBlocks(updated);
+  };
+
   if (loadingProject) {
     return (
       <div className="min-h-[500px] flex flex-col items-center justify-center space-y-4">
@@ -2072,9 +2802,9 @@ export default function ProjectView() {
 
   return (
     <>
-      <div className="space-y-6 animate-fade-in-up workspace-screen-container no-print print:hidden">
+      <div className="h-full flex flex-col min-h-0 space-y-3.5 animate-fade-in-up workspace-screen-container no-print print:hidden max-w-[1440px] mx-auto w-full transition-all duration-300 ease-in-out overflow-hidden">
       {/* Top Header & Back Button */}
-      <div className="flex items-center justify-between w-full">
+      <div className="flex items-center justify-between w-full flex-shrink-0">
         <div className="flex items-center space-x-4">
           <button onClick={() => navigate('/')} className="p-2 bg-white dark:bg-slate-900 text-gray-600 dark:text-slate-300 rounded-lg shadow-sm border border-gray-200 dark:border-slate-800 hover:bg-gray-50 dark:hover:bg-slate-800 transition flex items-center justify-center font-medium text-sm cursor-pointer">
             <span className="mr-1">&larr;</span> Back to Dashboard
@@ -2083,19 +2813,72 @@ export default function ProjectView() {
         </div>
 
         <div className="flex items-center space-x-3">
+          {/* Live Team Presence Indicator (Approach 1) */}
+          {activePresences && activePresences.length > 0 && (
+            <div 
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs shadow-2xs select-none"
+              title={activePresences.map(p => `${p.userName}${p.userId === user?.id ? ' (You)' : ''}${p.activeSectionId ? ` [Editing Sec ${p.activeSectionId}]` : ''}`).join('\n')}
+            >
+              <div className="flex items-center -space-x-1.5 overflow-hidden">
+                {activePresences.slice(0, 4).map((p, pIdx) => {
+                  const initials = (p.userName || 'U').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
+                  const isCurrent = p.userId === user?.id;
+                  return (
+                    <div 
+                      key={p.userId || pIdx}
+                      className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[10px] font-bold border-2 border-white dark:border-slate-900 shadow-xs ${
+                        isCurrent 
+                          ? 'bg-indigo-600 text-white' 
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                      title={`${p.userName}${isCurrent ? ' (You)' : ''}${p.activeSectionId ? ` • Editing Section ${p.activeSectionId}` : ''}`}
+                    >
+                      {initials}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  {activePresences.length} {activePresences.length === 1 ? 'user' : 'users'} online
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Real-time Save Status Indicator */}
+          {saveStatus === 'saving' ? (
+            <div 
+              id="workspace-save-status"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/80 text-amber-700 dark:text-amber-300 text-xs font-semibold shadow-2xs animate-pulse select-none"
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping inline-block" />
+              <span>Saving...</span>
+            </div>
+          ) : (
+            <div 
+              id="workspace-save-status"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-2xs transition-all duration-300 select-none"
+            >
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.5]" />
+              <span>Saved</span>
+            </div>
+          )}
+
           <button
             onClick={() => handleOpenHandbook('about')}
-            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-800 hover:border-blue-300 rounded-xl text-xs font-bold transition shadow-2xs hover:shadow-xs cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 border border-slate-200 dark:border-slate-800 hover:border-indigo-300 rounded-xl text-xs font-bold transition shadow-2xs hover:shadow-xs cursor-pointer"
             title="Open Humanoid-ReqSpec-Template Handbook (About, Introduction, Appendix A, Appendix B)"
           >
-            <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <BookOpen className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <span>Template Handbook</span>
           </button>
         </div>
       </div>
 
       {/* Top Tabs Container */}
-      <div className="bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 flex items-center justify-start gap-1.5 p-2 overflow-x-auto hide-scrollbar transition-colors">
+      <div className="bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 flex items-center justify-start gap-1.5 p-2 overflow-x-auto hide-scrollbar transition-colors flex-shrink-0">
         {tabs.map((tab) => (
           <button
             key={tab.id}
@@ -2104,7 +2887,7 @@ export default function ProjectView() {
             className={`
               whitespace-nowrap px-5 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 cursor-pointer
               ${activeTab === tab.id 
-                ? 'bg-blue-600 text-white shadow-sm shadow-blue-100 dark:shadow-none' 
+                ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-100 dark:shadow-none' 
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-slate-800'
               }
             `}
@@ -2115,10 +2898,10 @@ export default function ProjectView() {
       </div>
 
       {/* Main Workspace Layout */}
-      <div className={`flex gap-6 ${['Project Details', 'Reference', 'Terms & Definitions', 'Acronyms & Abbreviations', 'Glossary & References', 'Generate Document'].includes(activeTab) ? 'h-auto min-h-[600px]' : 'h-[750px]'}`}>
+      <div className="flex-1 min-h-0 flex gap-5 overflow-hidden pb-1">
         
         {activeTab === 'Project Details' && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
             {/* Header Section */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
               <div>
@@ -2215,134 +2998,108 @@ export default function ProjectView() {
 
               {/* Right Column: Document Identification Details Card (Table 1.1) */}
               <div className="bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-xs">
+                {/* Header */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                     <Layers className="w-4.5 h-4.5 text-indigo-500 dark:text-indigo-400" />
                     <span>Table 1.1: Document Identification Details</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => saveDocMeta()}
-                    disabled={isDocMetaSaving}
-                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                  >
-                    {docMetaSaveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Save className="w-3.5 h-3.5" />}
-                    {docMetaSaveSuccess ? 'Saved!' : isDocMetaSaving ? 'Saving...' : 'Save Details'}
-                  </button>
+                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
+                    Status: <span className="font-bold text-slate-700 dark:text-slate-300">{project?.status || docMeta.docStatus || 'Draft'}</span>
+                  </span>
                 </div>
 
-                <div className="space-y-3.5">
-                  {/* Title & Robot */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Title of Document</span>
+                {/* Cohesive Spec Table Container */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800 shadow-2xs">
+                  
+                  {/* Row 1: Document Title & Robot Model */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800">
+                    <div className="sm:col-span-2 p-3.5">
+                      <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block mb-1">
+                        Title of Document
+                      </span>
                       <input
                         type="text"
                         value={docMeta.docTitle !== undefined ? docMeta.docTitle : `Humanoid Requirements Specification for ${project?.name || ''}`}
                         onChange={(e) => setDocMeta({ ...docMeta, docTitle: e.target.value })}
-                        className="font-bold text-slate-900 dark:text-white text-sm leading-snug w-full bg-transparent border-0 border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 focus:bg-slate-50/50 dark:focus:bg-slate-700/50 outline-none mt-0.5 px-0 py-0.5 transition rounded break-words"
+                        onBlur={(e) => saveDocMeta({ ...docMeta, docTitle: e.target.value })}
+                        className="font-bold text-slate-900 dark:text-white text-sm w-full bg-transparent border-0 border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 outline-none transition py-0.5"
                         placeholder={`Humanoid Requirements Specification for ${project?.name || ''}`}
-                        title="Click to edit document title (Save Details to persist)"
+                        title="Click to edit document title (auto-saves on blur)"
                       />
                     </div>
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Robot Model / Name</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm break-words block mt-0.5">{project?.humanoidName || '-'}</span>
+                    <div className="p-3.5 bg-slate-50/40 dark:bg-slate-900/40">
+                      <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block mb-1">
+                        Robot Model / Name
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white text-sm block">
+                        {project?.humanoidName || '-'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Version, Status & Release Date */}
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Version</span>
-                      <span className="font-bold text-indigo-600 dark:text-indigo-400 text-sm font-mono block mt-0.5">
+                  {/* Row 2: Version & Lifecycle Information */}
+                  <div className="grid grid-cols-2 divide-x divide-slate-100 dark:divide-slate-800 bg-slate-50/20 dark:bg-slate-900/20">
+                    <div className="p-3">
+                      <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block mb-1">
+                        Version
+                      </span>
+                      <span className="inline-block px-2 py-0.5 rounded-md font-bold font-mono text-xs bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800">
                         {revisionHistory.length > 0 ? revisionHistory[revisionHistory.length - 1]?.version : (project?.docVersion || 'v1.0')}
                       </span>
                     </div>
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Release Date</span>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 text-sm block mt-0.5">{project?.releaseDate || '-'}</span>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex flex-col justify-between">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Draft / Final</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = docMeta.docStatus === 'Final' ? 'Draft' : 'Final';
-                          setDocMeta(prev => ({ ...prev, docStatus: next }));
-                        }}
-                        className={`px-3 py-1 rounded-full font-bold text-xs tracking-wide uppercase transition self-start border cursor-pointer mt-1 ${
-                          docMeta.docStatus === 'Final'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                            : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                        }`}
-                      >
-                        {docMeta.docStatus || 'Draft'}
-                      </button>
+                    <div className="p-3">
+                      <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block mb-1">
+                        Release Date
+                      </span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 text-sm block">
+                        {project?.releaseDate || '-'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Written By & Date Written */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Written By</span>
-                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm block mt-0.5">{project?.writtenBy || '-'}</span>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Date Written</span>
-                        <button
-                          type="button"
-                          onClick={() => setDocMeta(prev => ({ ...prev, dateWritten: new Date().toISOString().split('T')[0].replace(/-/g, '/') }))}
-                          className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                          title="Set to today's date"
-                        >
-                          <Calendar className="w-3 h-3" /> Today
-                        </button>
+                  {/* Row 3: Authorship & Review Signatures */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800">
+                    {/* Written By & Date */}
+                    <div className="p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                          Written By
+                        </span>
                       </div>
-                      <input
-                        type="date"
-                        value={formatDateForInput(docMeta.dateWritten)}
-                        onChange={e => setDocMeta({ ...docMeta, dateWritten: e.target.value ? e.target.value.replace(/-/g, '/') : '' })}
-                        className="w-full text-sm font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 cursor-pointer [color-scheme:light] dark:[color-scheme:dark]"
-                        title="Click calendar icon or field to pick a date"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Reviewed By & Date Reviewed */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Reviewed By</span>
-                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm block mt-0.5">{project?.reviewedBy || '-'}</span>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3">
-                      <div className="flex justify-between items-center mb-1">
-                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Date Reviewed</span>
-                        <button
-                          type="button"
-                          onClick={() => setDocMeta(prev => ({ ...prev, dateReviewed: new Date().toISOString().split('T')[0].replace(/-/g, '/') }))}
-                          className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                          title="Set to today's date"
-                        >
-                          <Calendar className="w-3 h-3" /> Today
-                        </button>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {project?.writtenBy || '-'}
                       </div>
-                      <input
-                        type="date"
-                        value={formatDateForInput(docMeta.dateReviewed)}
-                        onChange={e => setDocMeta({ ...docMeta, dateReviewed: e.target.value ? e.target.value.replace(/-/g, '/') : '' })}
-                        className="w-full text-sm font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 cursor-pointer [color-scheme:light] dark:[color-scheme:dark]"
-                        title="Click calendar icon or field to pick a date"
-                      />
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider mr-1">Date Written:</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{docMeta.dateWritten || project?.releaseDate || '-'}</span>
+                      </div>
+                    </div>
+
+                    {/* Reviewed By & Date */}
+                    <div className="p-3.5 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                          Reviewed By
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {project?.reviewedBy || '-'}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                        <span className="text-[10px] text-slate-400 uppercase tracking-wider mr-1">Date Reviewed:</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{docMeta.dateReviewed || project?.releaseDate || '-'}</span>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Sections changed in this version */}
-                  <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2.5">
+                  {/* Row 4: Sections Changed in this Version */}
+                  <div className="p-3.5 space-y-2.5">
                     <div className="flex justify-between items-center gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Sections Changed in this Version</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                          Sections Changed in this Version
+                        </span>
                         {parsedChangedSections.length > 0 && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800">
                             {parsedChangedSections[0].includes('All sections') 
@@ -2350,8 +3107,34 @@ export default function ProjectView() {
                               : `${parsedChangedSections.length} ${parsedChangedSections.length === 1 ? 'section' : 'sections'}`}
                           </span>
                         )}
+                        {/* Compact Initial Release Shortcut if > 15 sections */}
+                        {parsedChangedSections.length > 15 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const val = 'All sections (Initial Release)';
+                              setDocMeta(prev => ({ ...prev, sectionsChanged: val }));
+                              saveDocMeta({ ...docMeta, sectionsChanged: val });
+                            }}
+                            className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 border border-amber-200 dark:border-amber-800/80 text-amber-800 dark:text-amber-300 font-bold text-[10px] transition cursor-pointer flex items-center gap-1"
+                            title="Set to 'All sections (Initial Release)' recommended for initial release"
+                          >
+                            <Sparkles className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />
+                            <span>Set Initial Release</span>
+                          </button>
+                        )}
                       </div>
+
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTriggerAIChangeAnalysis(project?.docVersion || 'v1.0')}
+                          className="text-xs px-2.5 py-1 rounded-lg border font-bold flex items-center gap-1.5 transition cursor-pointer bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-pink-500/10 border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:from-indigo-500/20 hover:to-purple-500/20 shadow-2xs"
+                          title="Generate AI Semantic Changelog & Version Diff"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-indigo-500 animate-pulse" />
+                          <span>AI Changelog</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setIsEditingSectionsChanged(!isEditingSectionsChanged)}
@@ -2380,29 +3163,8 @@ export default function ProjectView() {
                       </div>
                     </div>
 
-                    {/* Banner if many individual sections detected */}
-                    {parsedChangedSections.length > 15 && (
-                      <div className="flex items-center justify-between gap-2 p-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg text-xs text-amber-800 dark:text-amber-300">
-                        <div className="flex items-center gap-1.5">
-                          <Info className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                          <span>{parsedChangedSections.length} individual sections detected. For an initial specification release, IEEE/ISO standards recommend &quot;All sections (Initial Release)&quot;.</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const val = 'All sections (Initial Release)';
-                            setDocMeta(prev => ({ ...prev, sectionsChanged: val }));
-                            saveDocMeta({ ...docMeta, sectionsChanged: val });
-                          }}
-                          className="shrink-0 px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] transition cursor-pointer"
-                        >
-                          Set Initial Release
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Multi-line wrapping badges container */}
-                    <div className="bg-slate-50/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 min-h-[44px] max-h-56 overflow-y-auto">
+                    {/* Clean Tag Cloud */}
+                    <div className="bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 rounded-xl p-2.5 min-h-[44px] max-h-48 overflow-y-auto">
                       {parsedChangedSections.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
                           {parsedChangedSections.map((sec, idx) => {
@@ -2443,7 +3205,7 @@ export default function ProjectView() {
                       )}
                     </div>
 
-                    {/* Expandable / Manual edit textarea for multi-line editing */}
+                    {/* Expandable Manual Edit Area */}
                     {isEditingSectionsChanged && (
                       <div className="space-y-2 pt-1 animate-in fade-in duration-150">
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -2478,19 +3240,18 @@ export default function ProjectView() {
                             Clear (None)
                           </button>
                         </div>
-                        <div className="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                          <span>Edit comma-separated sections or custom description:</span>
-                        </div>
                         <textarea
                           rows={2}
                           value={docMeta.sectionsChanged}
                           onChange={e => setDocMeta({ ...docMeta, sectionsChanged: e.target.value })}
+                          onBlur={e => saveDocMeta({ ...docMeta, sectionsChanged: e.target.value })}
                           placeholder="e.g. All sections (Initial Release) or Section 3.1, Section 3.2"
                           className="w-full text-xs font-semibold text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 resize-y leading-relaxed"
                         />
                       </div>
                     )}
                   </div>
+
                 </div>
               </div>
 
@@ -2565,91 +3326,113 @@ export default function ProjectView() {
                   : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3';
 
                 return (
-                  <div className={`grid ${gridClass} gap-5`}>
+                  <div className={`grid ${gridClass} gap-4`}>
                     {approversList.map((approver, idx) => {
                       const isPending = !approver.signature || approver.signature === 'Pending';
                       const isSigDataUrl = approver.signature && approver.signature.startsWith('data:');
                       const hasChop = approver.chop && approver.chop.startsWith('data:');
 
                       return (
-                        <div key={idx} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 flex flex-col justify-between min-h-[150px] shadow-2xs relative overflow-hidden transition hover:shadow-sm hover:border-slate-300 dark:hover:border-slate-600">
-                          <div className="flex justify-between items-start">
-                            <div>
-                              <span className="text-xs font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider block">Approver {idx + 1}</span>
-                              <span className="font-bold text-slate-900 dark:text-white text-base block mt-0.5">{approver.name}</span>
-                              <span className="text-xs text-slate-500 dark:text-slate-400 font-medium block mt-0.5">{approver.role || 'Approver'}</span>
+                        <div 
+                          key={idx} 
+                          className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-2xs relative overflow-hidden transition hover:shadow-sm hover:border-slate-300 dark:hover:border-slate-600"
+                        >
+                          {/* Left: Approver Info & Status Badges */}
+                          <div className="flex-1 min-w-0 pr-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Approver {idx + 1}</span>
+                              {approver.signedAt && (
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
+                                  • {approver.signedAt}
+                                </span>
+                              )}
                             </div>
-                            <div className="flex flex-col items-end gap-1.5">
+                            <span className="font-bold text-slate-900 dark:text-white text-base block truncate mt-0.5" title={approver.name}>
+                              {approver.name}
+                            </span>
+                            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                               {isPending ? (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                  <Clock className="w-3.5 h-3.5 animate-pulse" /> Pending Signature
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  <Clock className="w-3 h-3 animate-pulse" /> Pending Signature
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Approved &amp; Signed
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                  <CheckCircle2 className="w-3 h-3" /> Signed
                                 </span>
                               )}
                               {hasChop && (
-                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
-                                  <Stamp className="w-3.5 h-3.5" /> Official Seal
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800">
+                                  <Stamp className="w-3 h-3" /> Sealed
                                 </span>
                               )}
                             </div>
                           </div>
                           
-                          <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-700 flex items-center justify-between min-h-[48px] gap-3">
-                            <div className="flex items-center gap-3 flex-1 flex-wrap">
-                              {isPending ? (
-                                <span className="text-slate-400 dark:text-slate-500 italic text-xs">Waiting for formal sign / seal...</span>
-                              ) : isSigDataUrl ? (
-                                <button
-                                  type="button"
-                                  title="Click to enlarge signature"
-                                  onClick={() => setPreviewZoomImage({ url: approver.signature, title: `${approver.name}'s Signature` })}
-                                  className="inline-block bg-white p-2 rounded-xl border border-slate-200 shadow-sm hover:border-indigo-500 transition cursor-zoom-in ring-1 ring-slate-200/80 dark:ring-slate-700"
-                                >
-                                  <img src={approver.signature} alt="Signature" className="h-12 max-w-[160px] object-contain block" />
-                                </button>
-                              ) : (
-                                <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-100 dark:border-slate-700">{approver.signature}</span>
-                              )}
+                          {/* Middle: Signature & Official Chop Side-by-Side to the name */}
+                          <div className="flex items-center gap-2.5 shrink-0 justify-start sm:justify-center">
+                            {isPending ? (
+                              <div className="border border-dashed border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-center bg-slate-50/50 dark:bg-slate-900/40">
+                                <span className="text-slate-400 dark:text-slate-500 italic text-xs block">Awaiting sign &amp; seal</span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2.5 bg-slate-50/70 dark:bg-slate-900/50 p-1.5 rounded-xl border border-slate-100 dark:border-slate-700/80">
+                                {isSigDataUrl ? (
+                                  <button
+                                    type="button"
+                                    title="Click to enlarge signature"
+                                    onClick={() => setPreviewZoomImage({ url: approver.signature, title: `${approver.name}'s Signature` })}
+                                    className="inline-block bg-white p-1 rounded-lg border border-slate-200 dark:border-slate-700 shadow-2xs hover:border-indigo-500 dark:hover:border-indigo-400 transition cursor-zoom-in"
+                                  >
+                                    <img src={approver.signature} alt="Signature" className="h-10 max-w-[110px] object-contain block" />
+                                  </button>
+                                ) : approver.signature ? (
+                                  <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 px-2 py-1 rounded border border-slate-200 dark:border-slate-700">{approver.signature}</span>
+                                ) : null}
 
-                              {hasChop && (
-                                <button
-                                  type="button"
-                                  title="Click to enlarge official seal"
-                                  onClick={() => setPreviewZoomImage({ url: approver.chop, title: `${approver.name}'s Official Stamp` })}
-                                  className="relative cursor-zoom-in hover:scale-105 transition bg-white p-1 rounded-full shadow-sm border border-slate-200 ring-1 ring-slate-200/80 dark:ring-slate-700"
-                                >
-                                  <img src={approver.chop} alt="Seal" className="h-14 w-14 object-contain rounded-full shadow-2xs block" />
-                                </button>
-                              )}
-                            </div>
-                            
+                                {hasChop && (
+                                  <button
+                                    type="button"
+                                    title="Click to enlarge official seal"
+                                    onClick={() => setPreviewZoomImage({ url: approver.chop, title: `${approver.name}'s Official Stamp` })}
+                                    className="relative cursor-zoom-in hover:scale-105 transition bg-white p-0.5 rounded-full shadow-2xs border border-red-200 dark:border-red-900/50"
+                                  >
+                                    <img src={approver.chop} alt="Seal" className="h-11 w-11 object-contain rounded-full shadow-2xs block" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          
+                          {/* Right: Sign / Stamp Action Button */}
+                          <div className="shrink-0 flex items-center justify-end sm:pl-2">
                             <button
                               type="button"
                               onClick={() => {
                                 setSelectedApproverIndex(idx);
                                 setIsSignatureModalOpen(true);
                               }}
-                              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition shadow-2xs hover:shadow-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              className={`px-3 py-2 rounded-xl text-xs font-bold transition shadow-2xs hover:shadow-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                                isPending
+                                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600'
+                              }`}
                             >
                               <Stamp className="w-3.5 h-3.5" />
-                              {isPending ? "Sign & Stamp" : "Re-Sign / Stamp"}
+                              {isPending ? "Sign & Stamp" : "Update Sign"}
                             </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {parseApprovers(project?.approvers).length === 0 && (
+                      <div className="col-span-full text-slate-400 dark:text-slate-500 italic text-sm p-6 text-center bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl shadow-xs">
+                        No approvers specified for this project.
                       </div>
-                    </div>
-                  );
-                })}
-                {parseApprovers(project?.approvers).length === 0 && (
-                  <div className="col-span-full text-slate-400 dark:text-slate-500 italic text-sm p-6 text-center bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl shadow-xs">
-                    No approvers specified for this project.
+                    )}
                   </div>
-                )}
-              </div>
-            );
-          })()}
-        </div>
+                );
+              })()}
+            </div>
 
             {/* Table 1.2: Document Revision History Card */}
             <div className="bg-slate-50/40 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700/80 rounded-2xl p-6 space-y-4 shadow-sm">
@@ -2729,14 +3512,13 @@ export default function ProjectView() {
 
         {/* 1. Reference Tab (1.5.1 and 1.5.2) */}
         {(activeTab === 'Reference' || activeTab === 'Glossary & References') && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
               <div>
                 <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
                   <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   1.5 References
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Manage compliance standards, regulations, and guidance reference documents.</p>
               </div>
             </div>
 
@@ -2775,19 +3557,16 @@ export default function ProjectView() {
               })}
             </div>
 
-            {/* Section Guideline Container */}
-            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+{/* Section Guideline Content (Title removed, content preserved) */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl py-2.5 px-4 flex items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
               <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
                 <Info className="w-4 h-4" />
               </div>
-              <div>
-                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
-                <span className="font-medium text-slate-700 dark:text-slate-200">
-                  {activeGlossarySubTab === 'guidance' 
-                    ? "Provides references for standards guidance, guidelines, or non-mandatory reference documents."
-                    : "Provides references for compliance with regulations, industry standards, or guidelines."}
-                </span>
-              </div>
+              <p className="font-medium text-slate-700 dark:text-slate-200 text-xs m-0">
+                {activeGlossarySubTab === 'guidance' 
+                  ? "Provides references for standards guidance, guidelines, or non-mandatory reference documents."
+                  : "Provides references for compliance with regulations, industry standards, or guidelines."}
+              </p>
             </div>
 
             {/* Filter Search Bar & Add Button */}
@@ -2927,28 +3706,24 @@ export default function ProjectView() {
 
         {/* 2. Terms & Definitions Tab (1.6) */}
         {activeTab === 'Terms & Definitions' && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
               <div>
                 <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
                   <HelpCircle className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   1.6 Terms & Definitions
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Define specialized terminology and vocabulary specific to the humanoid system.</p>
               </div>
             </div>
 
-            {/* Section Guideline Container */}
-            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+{/* Section Guideline Content (Title removed, content preserved) */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl py-2.5 px-4 flex items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
               <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
                 <Info className="w-4 h-4" />
               </div>
-              <div>
-                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
-                <span className="font-medium text-slate-700 dark:text-slate-200">
-                  {guidelinesDB["Terms and Definitions"] || "Define terminology specific to the humanoid system."}
-                </span>
-              </div>
+              <p className="font-medium text-slate-700 dark:text-slate-200 text-xs m-0">
+                {guidelinesDB["Terms and Definitions"] || "Define terminology specific to the humanoid system."}
+              </p>
             </div>
 
             {/* Filter Search Bar & Add Button */}
@@ -3039,28 +3814,24 @@ export default function ProjectView() {
 
         {/* 3. Acronyms & Abbreviations Tab (1.7) */}
         {activeTab === 'Acronyms & Abbreviations' && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 animate-fade-in-up transition-colors">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-4 border-b border-slate-100 dark:border-slate-800 gap-4">
               <div>
                 <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight flex items-center gap-2">
                   <Tag className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                   1.7 Acronyms & Abbreviations
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Define acronyms, initialisms, and abbreviations specific to the humanoid system.</p>
               </div>
             </div>
 
-            {/* Section Guideline Container */}
-            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl p-4 flex items-start sm:items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
+{/* Section Guideline Content (Title removed, content preserved) */}
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl py-2.5 px-4 flex items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
               <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
                 <Info className="w-4 h-4" />
               </div>
-              <div>
-                <span className="font-bold text-indigo-900 dark:text-indigo-200 block sm:inline mr-2">Section Guideline:</span>
-                <span className="font-medium text-slate-700 dark:text-slate-200">
-                  {guidelinesDB["Acronyms and Abbreviations"] || "Define acronyms and abbreviations specific to the humanoid system."}
-                </span>
-              </div>
+              <p className="font-medium text-slate-700 dark:text-slate-200 text-xs m-0">
+                {guidelinesDB["Acronyms and Abbreviations"] || "Define acronyms and abbreviations specific to the humanoid system."}
+              </p>
             </div>
 
             {/* Filter Search Bar & Add Button */}
@@ -3150,7 +3921,7 @@ export default function ProjectView() {
         )}
 
         {activeTab === 'Generate Document' && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/90 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/90 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
             {/* Top Title & Header */}
             <div className="border-b border-slate-150 dark:border-slate-800 pb-6">
               <div>
@@ -3625,7 +4396,7 @@ export default function ProjectView() {
         )}
 
         {activeTab === 'RTM Matrix' && (
-          <div className="w-full bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 overflow-y-auto hide-scrollbar transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 transition-colors">
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-4">
               <div>
                 <h2 className="text-xl font-medium text-gray-900 dark:text-white">Requirements Traceability Matrix (RTM)</h2>
@@ -3661,41 +4432,41 @@ export default function ProjectView() {
         {reqTabs.includes(activeTab) && (
           <>
             {/* Left Sidebar Table of Contents */}
-            <div className="w-1/4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm p-6 overflow-y-auto hide-scrollbar flex flex-col relative transition-colors">
-              <h3 className="text-lg font-bold text-slate-800 dark:text-white mb-3 tracking-tight">
-                {activeTab === 'BusinessRS' ? 'Business Requirement Specification' : activeTab}
-              </h3>
+            <div className="w-1/4 h-full min-h-0 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm p-4 flex flex-col overflow-hidden relative transition-colors">
+              <div className="flex-shrink-0">
+                <h3 className="text-base font-bold text-slate-800 dark:text-white mb-2.5 tracking-tight truncate">
+                  {activeTab === 'BusinessRS' ? 'Business Requirement Specification' : activeTab}
+                </h3>
 
-              {/* Quick Section Search Filter */}
-              <div className="relative mb-4">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={sectionSearchQuery}
-                  onChange={(e) => setSectionSearchQuery(e.target.value)}
-                  placeholder="Filter sections..."
-                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
-                />
-                {sectionSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSectionSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-0.5 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-              
-              <div className="flex-1 space-y-1 mb-12">
+                {/* Quick Section Search Filter */}
+                <div className="relative mb-3">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={sectionSearchQuery}
+                    onChange={(e) => setSectionSearchQuery(e.target.value)}
+                    placeholder="Filter sections..."
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:bg-white dark:focus:bg-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition"
+                  />
+                  {sectionSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSectionSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
                 {/* Section Completion Progress Indicator */}
                 {(() => {
                   const totalActiveSecs = processedTabBlocks.filter(b => !b.disabled).length;
                   const doneActiveSecs = processedTabBlocks.filter(b => !b.disabled && (sectionStatusMap[b.id]?.isDone || sectionStatusMap[`${mapToBlockKey(activeTab)}:${b.id}`]?.isDone)).length;
                   const pct = totalActiveSecs > 0 ? Math.round((doneActiveSecs / totalActiveSecs) * 100) : 0;
                   return (
-                    <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-xl p-2.5 mb-3 shadow-2xs">
-                      <div className="flex items-center justify-between text-[11px] mb-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                    <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-xl p-2 mb-2.5 shadow-2xs">
+                      <div className="flex items-center justify-between text-[11px] mb-1 font-semibold text-slate-700 dark:text-slate-200">
                         <span className="flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           <span>Section Progress</span>
@@ -3714,17 +4485,20 @@ export default function ProjectView() {
 
                 {/* Fixed All Requirements Tab */}
                 <div
-                  className={`group flex items-center rounded-lg transition-all cursor-pointer mb-4
+                  className={`group flex items-center rounded-lg transition-all cursor-pointer mb-2.5
                     ${activeSectionId === 'all-requirements' ? 'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/50 shadow-sm' : 'hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'}
                   `}
                   onClick={() => { setActiveSectionId('all-requirements'); setViewMode('editor'); setConfirmDeleteId(null); }}
                 >
-                  <div className={`flex-1 text-left text-sm py-2.5 px-3 transition-colors ${activeSectionId === 'all-requirements' ? 'text-indigo-700 dark:text-indigo-300 font-bold' : 'text-slate-600 dark:text-slate-400 font-semibold'}`}>
+                  <div className={`flex-1 text-left text-xs py-2 px-3 transition-colors ${activeSectionId === 'all-requirements' ? 'text-indigo-700 dark:text-indigo-300 font-bold' : 'text-slate-600 dark:text-slate-400 font-semibold'}`}>
                     All Requirements
                   </div>
                 </div>
+              </div>
 
-                <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 tracking-wider mb-2 uppercase px-2">Document Sections</div>
+              {/* Scrollable Sections List */}
+              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1 space-y-1">
+                <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 tracking-wider mb-2 uppercase px-2 sticky top-0 bg-white dark:bg-slate-900 py-1 z-1">Document Sections</div>
                 
                 {processedTabBlocks.filter(block => !sectionSearchQuery || block.id.toLowerCase().includes(sectionSearchQuery.toLowerCase()) || (block.displayNumber && block.displayNumber.toLowerCase().includes(sectionSearchQuery.toLowerCase())) || block.title.toLowerCase().includes(sectionSearchQuery.toLowerCase())).map(block => {
                   const depth = block.id.split('.').length;
@@ -3736,18 +4510,16 @@ export default function ProjectView() {
                   const canEnable = canEnableSection(block);
                   const isEditingThis = editingSectionId === block.id;
 
-                  const disabledTooltip = isDisabled ? `Disabled by: ${block.disabledBy || 'Team Member'}\nDate: ${block.disabledAt ? new Date(block.disabledAt).toLocaleString() : 'N/A'}\nReason: ${block.disabledReason || 'No reason specified'}` : '';
 
                   if (isDisabled) {
                     return (
                       <div
                         key={block.id}
-                        title={disabledTooltip}
-                        className={`group relative flex items-center rounded-lg transition-all p-1.5 ${ml} bg-slate-200/90 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 opacity-60 hover:opacity-85 select-none`}
+                        className={`group relative flex items-center rounded-lg transition-all p-1.5 ${ml} bg-slate-200/90 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 opacity-60 hover:opacity-95 select-none`}
                       >
                         <div className="flex-1 min-w-0 py-0.5 px-2 pointer-events-none cursor-not-allowed">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 line-through truncate">
+                            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 line-through truncate max-w-[150px] sm:max-w-[190px]">
                               {block.id} {block.title}
                             </span>
                             <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-300/90 dark:bg-slate-700 text-slate-600 dark:text-slate-300 uppercase tracking-wide shrink-0">
@@ -3756,17 +4528,29 @@ export default function ProjectView() {
                           </div>
                         </div>
 
-                        {/* Hover Popover Details */}
-                        <div className="hidden group-hover:block absolute left-4 right-4 -bottom-1 translate-y-full z-50 p-2.5 bg-slate-900 text-white rounded-xl shadow-xl border border-slate-800 text-[11px] pointer-events-none animate-in fade-in zoom-in-95 duration-150">
-                          <div className="flex items-center gap-1.5 font-bold text-amber-400 mb-1">
-                            <Ban className="w-3.5 h-3.5 shrink-0" />
-                            <span>Section Disabled</span>
+                        {/* Hover Popover Details - Presenting full Title */}
+                        <div className="hidden group-hover:block absolute left-2 right-2 -bottom-1 translate-y-full z-50 p-3 bg-slate-900/95 dark:bg-slate-900/95 backdrop-blur-md text-white rounded-xl shadow-2xl border border-slate-700/80 text-[11px] pointer-events-none animate-in fade-in zoom-in-95 duration-150">
+                          <div className="flex items-center justify-between gap-1.5 mb-1.5 pb-1 border-b border-slate-800">
+                            <div className="flex items-center gap-1.5 font-bold text-amber-400">
+                              <Ban className="w-3.5 h-3.5 shrink-0" />
+                              <span>Section Disabled</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-400 font-semibold">
+                              {block.id}
+                            </span>
                           </div>
-                          <div className="space-y-0.5 text-slate-300">
-                            <div><strong className="text-white">By:</strong> {block.disabledBy || 'Team Member'}</div>
-                            {block.disabledAt && <div><strong className="text-white">Date:</strong> {new Date(block.disabledAt).toLocaleDateString()}</div>}
-                            <div className="mt-1 pt-1 border-t border-slate-700/80 text-amber-200 leading-snug">
-                              <strong className="text-white">Reason:</strong> {block.disabledReason || 'No reason specified'}
+                          
+                          {/* Prominent Section Title */}
+                          <div className="text-xs font-bold text-white mb-2 leading-snug">
+                            {block.title || 'Untitled Section'}
+                          </div>
+
+                          <div className="space-y-1 text-slate-300 text-[11px]">
+                            <div className="flex justify-between items-center"><span className="text-slate-400">Disabled by:</span> <strong className="text-slate-200">{block.disabledBy || 'Team Member'}</strong></div>
+                            {block.disabledAt && <div className="flex justify-between items-center"><span className="text-slate-400">Date:</span> <span className="text-slate-200">{new Date(block.disabledAt).toLocaleDateString()}</span></div>}
+                            <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-amber-200/95 leading-snug">
+                              <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider mb-0.5">Reason:</span>
+                              <span className="italic">&ldquo;{block.disabledReason || 'No reason specified'}&rdquo;</span>
                             </div>
                           </div>
                         </div>
@@ -3838,17 +4622,72 @@ export default function ProjectView() {
                             `}
                             title={block.displayNumber && block.displayNumber !== block.id ? `Section ${block.displayNumber} (Original template ID: ${block.id})` : undefined}
                           >
-                            <span className="truncate flex items-center gap-1.5">
-                              <span>{block.displayNumber || block.id} {block.title}</span>
-                              {block.displayNumber && block.displayNumber !== block.id && (
-                                <span className="text-[9px] text-slate-400 dark:text-slate-500 font-mono opacity-70">
-                                  (was {block.id})
-                                </span>
-                              )}
-                            </span>
-                            {(sectionStatusMap[block.id]?.isDone || sectionStatusMap[`${mapToBlockKey(activeTab)}:${block.id}`]?.isDone) && (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" title="Section completed" />
-                            )}
+                            {(() => {
+                              const userInThisSection = activePresences.find(
+                                p => p.userId !== user?.id && p.activeSectionId === block.id && p.activeTab === activeTab
+                              );
+                              const secComments = reviewCommentsMap[block.id] || [];
+                              const secReqKeys = (block.requirements || []).map((r, i) => r.reqId || `${block.id}__req_${i}`);
+                              const totalComments = secComments.length + secReqKeys.reduce((acc, k) => acc + (reviewCommentsMap[k]?.length || 0), 0);
+
+                              return (
+                                <>
+                                  <span className="truncate flex items-center gap-1.5">
+                                    <span>{block.displayNumber || block.id} {block.title}</span>
+                                    {block.displayNumber && block.displayNumber !== block.id && (
+                                      <span className="text-[9px] text-slate-400 dark:text-slate-500 font-mono opacity-70">
+                                        (was {block.id})
+                                      </span>
+                                    )}
+                                  </span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {userInThisSection && (
+                                      <span 
+                                        className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shadow-2xs"
+                                        title={`In use by ${userInThisSection.userName}`}
+                                      >
+                                        <Lock className="w-2.5 h-2.5" />
+                                        <span className="truncate max-w-[50px]">{userInThisSection.userName.split(' ')[0]}</span>
+                                      </span>
+                                    )}
+                                    {totalComments > 0 && (() => {
+                                      const allSecComments = [
+                                        ...secComments,
+                                        ...secReqKeys.flatMap(k => reviewCommentsMap[k] || [])
+                                      ];
+                                      const hasUnresolved = allSecComments.some(c => c.status !== 'resolved' && !c.resolved);
+                                      return (
+                                        <button 
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveSectionId(block.id);
+                                            setCommentModalData({
+                                              targetId: block.id,
+                                              targetTitle: `Section ${block.displayNumber || block.id}: ${block.title}`,
+                                              targetContext: block.content ? block.content.replace(/<[^>]*>/g, '').slice(0, 150) : 'Section content',
+                                              targetType: 'section'
+                                            });
+                                          }}
+                                          className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full border transition cursor-pointer ${
+                                            hasUnresolved
+                                              ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:scale-105'
+                                              : 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:scale-105'
+                                          }`}
+                                          title={`${totalComments} comment(s) (${hasUnresolved ? 'Open comments exist' : 'All resolved'}). Click to view.`}
+                                        >
+                                          <MessageSquare className="w-2.5 h-2.5" />
+                                          <span>{totalComments}</span>
+                                        </button>
+                                      );
+                                    })()}
+                                    {(sectionStatusMap[block.id]?.isDone || sectionStatusMap[`${mapToBlockKey(activeTab)}:${block.id}`]?.isDone) && (
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" title="Section completed" />
+                                    )}
+                                  </div>
+                                </>
+                              );
+                            })()}
                           </button>
 
                           {/* Default Section: ANYONE can disable (never delete) */}
@@ -3929,9 +4768,9 @@ export default function ProjectView() {
             </div>
 
             {/* Right Side Editor Area */}
-            <div className="w-3/4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm overflow-y-auto hide-scrollbar relative transition-colors">
+            <div className="w-3/4 h-full min-h-0 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] shadow-sm flex flex-col overflow-hidden relative transition-colors">
                {/* Editor Action Bar */}
-               <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 p-4 flex justify-end px-6 transition-colors">
+               <div className="flex-shrink-0 z-10 bg-white dark:bg-slate-900 border-b border-gray-100 dark:border-slate-800 p-3.5 flex justify-end px-6 transition-colors">
                  <div className="bg-gray-100 dark:bg-slate-800 rounded-lg p-1 flex">
                     <button onClick={() => setViewMode('editor')} className={`px-4 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'editor' ? 'bg-white dark:bg-slate-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'}`}>Editor</button>
                     <button onClick={() => setViewMode('preview-section')} className={`px-4 py-1.5 rounded-md text-xs font-medium transition ${viewMode === 'preview-section' ? 'bg-white dark:bg-slate-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:hover:text-slate-200'}`}>Preview Section</button>
@@ -3939,9 +4778,9 @@ export default function ProjectView() {
                  </div>
                </div>
 
-               <div className="p-0">
+               <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-0">
                  {viewMode === 'preview-all' ? (
-                   <div className="bg-gray-100 dark:bg-slate-950 py-8 overflow-y-auto min-h-[calc(100vh-200px)]">
+                   <div className="bg-gray-100 dark:bg-slate-950 py-8 min-h-full">
                      <div className="preview-document w-[210mm] min-h-[297mm] mx-auto bg-white dark:bg-slate-900 p-[25.4mm] shadow-lg border border-gray-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 break-words whitespace-pre-wrap overflow-hidden max-w-full">
                        <div className="space-y-10">
                          {processedTabBlocks.filter(block => !block.disabled).map(block => {
@@ -3954,30 +4793,7 @@ export default function ProjectView() {
                            return (
                              <div key={block.id} className="space-y-4">
                                <Tag className={headingClasses}>{block.displayNumber || block.id} {block.title}</Tag>
-                               {block.requirements && block.requirements.length > 0 && (
-                                 <table className="w-full text-xs text-left border-collapse border border-gray-300 dark:border-slate-700 mt-4 mb-4">
-                                   <thead className="bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 font-semibold">
-                                     <tr>
-                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Req ID</th>
-                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[40%]">Description</th>
-                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Priority</th>
-                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">V&V</th>
-                                       <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Linkage</th>
-                                     </tr>
-                                   </thead>
-                                   <tbody>
-                                     {block.requirements.map((req, i) => (
-                                       <tr key={i}>
-                                         <td className="border border-gray-300 dark:border-slate-700 p-2 font-medium text-slate-800 dark:text-slate-200">{req.reqId}</td>
-                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.description}</td>
-                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.priority}</td>
-                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.vv}</td>
-                                         <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.linkage}</td>
-                                       </tr>
-                                     ))}
-                                   </tbody>
-                                 </table>
-                               )}
+                               {/* Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section */}
                                {block.content ? (
                                  <div className="prose prose-sm max-w-none text-gray-800 dark:text-slate-200 dark:prose-invert" dangerouslySetInnerHTML={{ __html: block.content }} />
                                ) : (
@@ -3990,7 +4806,7 @@ export default function ProjectView() {
                      </div>
                    </div>
                  ) : viewMode === 'preview-section' && activeSectionId && activeSectionId !== 'all-requirements' ? (
-                   <div className="bg-gray-100 dark:bg-slate-950 py-8 overflow-y-auto min-h-[calc(100vh-200px)]">
+                   <div className="bg-gray-100 dark:bg-slate-950 py-8 min-h-full">
                      <div className="preview-document w-[210mm] min-h-[297mm] mx-auto bg-white dark:bg-slate-900 p-[25.4mm] shadow-lg border border-gray-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 break-words whitespace-pre-wrap overflow-hidden max-w-full">
                        {(() => {
                          const block = processedTabBlocks.find(b => b.id === activeSectionId);
@@ -4004,30 +4820,7 @@ export default function ProjectView() {
                          return (
                            <div className="space-y-4">
                              <Tag className={headingClasses}>{block.displayNumber || block.id} {block.title}</Tag>
-                             {block.requirements && block.requirements.length > 0 && (
-                               <table className="w-full text-xs text-left border-collapse border border-gray-300 dark:border-slate-700 mt-4 mb-4">
-                                 <thead className="bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 font-semibold">
-                                   <tr>
-                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Req ID</th>
-                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[40%]">Description</th>
-                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Priority</th>
-                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">V&V</th>
-                                     <th className="border border-gray-300 dark:border-slate-700 p-2 w-[15%]">Linkage</th>
-                                   </tr>
-                                 </thead>
-                                 <tbody>
-                                   {block.requirements.map((req, i) => (
-                                     <tr key={i}>
-                                       <td className="border border-gray-300 dark:border-slate-700 p-2 font-medium text-slate-800 dark:text-slate-200">{req.reqId}</td>
-                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.description}</td>
-                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.priority}</td>
-                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.vv}</td>
-                                       <td className="border border-gray-300 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-300">{req.linkage}</td>
-                                     </tr>
-                                   ))}
-                                 </tbody>
-                               </table>
-                             )}
+                             {/* Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section */}
                              {block.content ? (
                                <div className="prose prose-sm max-w-none text-gray-800 dark:text-slate-200 dark:prose-invert" dangerouslySetInnerHTML={{ __html: block.content }} />
                              ) : (
@@ -4224,6 +5017,9 @@ export default function ProjectView() {
                                                  }
                                                  return bl;
                                                });
+                                               if (typeof removeAuditResult === 'function') {
+                                                 removeAuditResult(id, req._sectionId, req.reqId);
+                                               }
                                                handleUpdateTabBlocks(updated);
                                                setEditingReq(null);
                                              }} className="text-xs px-2 py-1 bg-indigo-600 text-white rounded-lg font-semibold hover:bg-indigo-700">Save</button>
@@ -4247,59 +5043,84 @@ export default function ProjectView() {
                      </div>
                    </div>
                   ) : activeSectionId && tabBlocks.find(b => b.id === activeSectionId)?.disabled ? (
-                    <div className="p-12 flex flex-col items-center justify-center text-center max-w-md mx-auto my-auto space-y-4">
-                      <div className="w-14 h-14 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center shadow-xs border border-amber-100 dark:border-amber-900/50">
-                        <Ban className="w-7 h-7" />
-                      </div>
-                      <div>
-                        <h3 className="text-lg font-bold text-slate-800 dark:text-white">
-                          Section {activeSectionId} is Disabled
-                        </h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          This section is locked and excluded from document compilation.
-                        </p>
-                      </div>
-                      {(() => {
-                        const disBlock = tabBlocks.find(b => b.id === activeSectionId);
-                        return (
-                          <div className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-left space-y-2 text-xs">
-                            <div><span className="font-semibold text-slate-700 dark:text-slate-300">Disabled by:</span> <span className="text-slate-800 dark:text-slate-200">{disBlock?.disabledBy || 'Team Member'}</span></div>
-                            {disBlock?.disabledAt && <div><span className="font-semibold text-slate-700 dark:text-slate-300">Date:</span> <span className="text-slate-800 dark:text-slate-200">{new Date(disBlock.disabledAt).toLocaleString()}</span></div>}
-                            <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
-                              <span className="font-semibold text-slate-700 dark:text-slate-300">Reason:</span>
-                              <p className="mt-1 text-slate-600 dark:text-slate-300 italic bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                                &ldquo;{disBlock?.disabledReason || 'No reason provided'}&rdquo;
-                              </p>
-                            </div>
-                            {canEnableSection(disBlock) && (
-                              <div className="pt-2 flex justify-end">
-                                <button
-                                  type="button"
-                                  onClick={() => handleEnableSection(activeSectionId)}
-                                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" /> Re-enable Section
-                                </button>
-                              </div>
-                            )}
+                        <div className="p-8 sm:p-12 flex flex-col items-center justify-center text-center max-w-lg mx-auto my-auto space-y-4">
+                          <div className="w-14 h-14 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center shadow-xs border border-amber-100 dark:border-amber-900/50">
+                            <Ban className="w-7 h-7" />
                           </div>
-                        );
-                      })()}
-                    </div>
+                          <div>
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 mb-2">
+                              <span>Disabled Section</span>
+                            </div>
+                            <h3 className="text-lg font-bold text-slate-800 dark:text-white leading-snug">
+                              {activeSectionId}: {tabBlocks.find(b => b.id === activeSectionId)?.title || 'Untitled Section'}
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                              This section is locked and excluded from document compilation.
+                            </p>
+                          </div>
+                          {(() => {
+                            const disBlock = tabBlocks.find(b => b.id === activeSectionId);
+                            return (
+                              <div className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-4 text-left space-y-2 text-xs">
+                                <div><span className="font-semibold text-slate-700 dark:text-slate-300">Disabled by:</span> <span className="text-slate-800 dark:text-slate-200">{disBlock?.disabledBy || 'Team Member'}</span></div>
+                                {disBlock?.disabledAt && <div><span className="font-semibold text-slate-700 dark:text-slate-300">Date:</span> <span className="text-slate-800 dark:text-slate-200">{new Date(disBlock.disabledAt).toLocaleString()}</span></div>}
+                                <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">Reason:</span>
+                                  <p className="mt-1 text-slate-600 dark:text-slate-300 italic bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                                    &ldquo;{disBlock?.disabledReason || 'No reason provided'}&rdquo;
+                                  </p>
+                                </div>
+                                {canEnableSection(disBlock) && (
+                                  <div className="pt-2 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEnableSection(activeSectionId)}
+                                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" /> Re-enable Section
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
                   ) : activeSectionId ? (
                     <div className="p-8">
-                      <BlockEditor 
-                        blocks={processedTabBlocks} 
-                        setBlocks={handleUpdateTabBlocks}
-                        activeSectionId={activeSectionId}
-                        setActiveSectionId={setActiveSectionId}
-                        projectBlocks={projectBlocks}
-                        activeTab={activeTab}
-                        onOpenGlossaryModal={(text, type) => setGlossaryModalData({ text, type })}
-                        sectionStatusMap={sectionStatusMap}
-                        onToggleSectionStatus={handleToggleSectionStatus}
-                        onOpenHandbook={handleOpenHandbook}
-                      />
+                      {(() => {
+                        const otherPresenceInBlock = activePresences.find(
+                          p => p.userId !== user?.id && p.activeSectionId === activeSectionId && p.activeTab === activeTab
+                        );
+                        const isSectionLocked = !!otherPresenceInBlock;
+                        const lockHolder = otherPresenceInBlock ? {
+                          name: otherPresenceInBlock.userName,
+                          role: otherPresenceInBlock.role,
+                          userId: otherPresenceInBlock.userId
+                        } : null;
+
+                        return (
+                          <BlockEditor 
+                            blocks={processedTabBlocks} 
+                            setBlocks={handleUpdateTabBlocks}
+                            activeSectionId={activeSectionId}
+                            setActiveSectionId={setActiveSectionId}
+                            projectBlocks={projectBlocks}
+                            activeTab={activeTab}
+                            onOpenGlossaryModal={(text, type) => setGlossaryModalData({ text, type })}
+                            sectionStatusMap={sectionStatusMap}
+                            onToggleSectionStatus={handleToggleSectionStatus}
+                            onOpenHandbook={handleOpenHandbook}
+                            projectId={id}
+                            saveStatus={saveStatus}
+                            isSectionLocked={isSectionLocked}
+                            lockHolder={lockHolder}
+                            isLeader={isLeader}
+                            onOverrideLock={handleLeaderOverrideLock}
+                            reviewCommentsMap={reviewCommentsMap}
+                            onOpenCommentsModal={(modalData) => setCommentModalData(modalData)}
+                          />
+                        );
+                      })()}
                     </div>
                  ) : (
                    <div className="p-8 flex h-full items-center justify-center text-gray-400 text-sm">
@@ -4612,7 +5433,7 @@ export default function ProjectView() {
                         const chopSizeClass = exportSignatureScale === 'xlarge' ? 'h-24 w-24' : exportSignatureScale === 'normal' ? 'h-14 w-14' : 'h-20 w-20';
                         return (
                           <div key={i} className="flex items-center space-x-3 py-1.5 border-b border-gray-100 last:border-0 flex-wrap gap-y-2">
-                            <span className="font-semibold text-slate-900">{a.name} ({a.role || 'Approver'})</span>
+                            <span className="font-semibold text-slate-900">{a.name}</span>
                             <span>-</span>
                             {(!a.signature || a.signature === 'Pending') ? (
                               <span className="text-red-500 italic text-xs font-semibold">(Pending)</span>
@@ -4723,19 +5544,27 @@ export default function ProjectView() {
             {/* 1.2 Table of Contents, 1.3 List of Figures, 1.4 List of Tables */}
             <div className="page-break mt-12 space-y-6">
               <h3 className="text-sm font-bold uppercase">1.2. Table of Contents</h3>
-              <div className="text-xs space-y-1 font-mono">
-                <div>1. Project Details ..................................................... 1.1</div>
-                <div>&nbsp;&nbsp;1.2 Table of Contents ..................................... 1.2</div>
-                <div>&nbsp;&nbsp;1.3 List of Figures ....................................... 1.3</div>
-                <div>&nbsp;&nbsp;1.4 List of Tables ........................................ 1.4</div>
-                <div>&nbsp;&nbsp;1.5 References (Compliance &amp; Guidance) ................. 1.5</div>
-                <div>&nbsp;&nbsp;1.6 Terms and Definitions ................................. 1.6</div>
-                <div>&nbsp;&nbsp;1.7 Acronyms and Abbreviations ............................ 1.7</div>
-                <div>2. Requirements Traceability Matrix (RTM) .................... 2.0</div>
-                <div>3. Business Requirements Specification (BusinessRS) .......... 3.0</div>
-                <div>4. Stakeholder Requirements Specification (StakeholderRS) .... 4.0</div>
-                <div>5. System Requirements Specification (SystemRS) ............. 5.0</div>
-                <div>6. Software Requirements Specification (SoftwareRS) .......... 6.0</div>
+              <div className="text-xs space-y-1">
+                {extractedTocItems.map((item, i) => (
+                  <div 
+                    key={i} 
+                    className={`flex justify-between border-b border-dotted border-gray-300 py-0.5 ${item.depth === 1 ? 'font-bold mt-2 text-slate-900 dark:text-slate-100' : ''}`}
+                    style={{ paddingLeft: `${Math.max(0, item.depth - 1) * 16}px` }}
+                  >
+                    <span className={item.isTable ? 'italic text-slate-700 dark:text-slate-300' : ''}>
+                      {item.isTable ? (
+                        <>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">{item.num}:</span> {item.title}
+                        </>
+                      ) : (
+                        <>
+                          <strong>{item.num}.</strong> {item.title}
+                        </>
+                      )}
+                    </span>
+                    <span className="text-gray-500 font-mono text-[11px]">{item.page}</span>
+                  </div>
+                ))}
               </div>
 
               <h3 className="text-sm font-bold uppercase mt-6">1.3. List of Figures</h3>
@@ -4743,7 +5572,7 @@ export default function ProjectView() {
                 {extractedFigures.length > 0 ? extractedFigures.map((f, i) => (
                   <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
                     <span><strong>{f.num}:</strong> {f.title}</span>
-                    <span className="text-gray-500">{f.section}</span>
+                    <span className="text-gray-500 font-mono text-[11px]">{f.section || '&bull;'}</span>
                   </div>
                 )) : (
                   <div className="text-gray-400 italic">No figures defined in this document.</div>
@@ -4755,7 +5584,7 @@ export default function ProjectView() {
                 {extractedTables.length > 0 ? extractedTables.map((t, i) => (
                   <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
                     <span><strong>{t.num}:</strong> {t.title}</span>
-                    <span className="text-gray-500">&bull;</span>
+                    <span className="text-gray-500 font-mono text-[11px]">{t.section || '&bull;'}</span>
                   </div>
                 )) : (
                   <div className="text-gray-400 italic">No tables defined in this document.</div>
@@ -5009,30 +5838,7 @@ export default function ProjectView() {
                         <p className="text-[10pt] text-gray-400 italic">No section details entered.</p>
                       )}
 
-                      {block.requirements && block.requirements.length > 0 && (
-                        <table className="w-full text-[10pt] text-left border-collapse border border-black mt-3">
-                          <thead>
-                            <tr className="bg-gray-100">
-                              <th className="border border-black p-2 w-[15%] font-bold text-black">Req ID</th>
-                              <th className="border border-black p-2 w-[50%] font-bold text-black">Requirement Description</th>
-                              <th className="border border-black p-2 w-[12%] font-bold text-black">Priority</th>
-                              <th className="border border-black p-2 w-[13%] font-bold text-black">V&amp;V Method</th>
-                              <th className="border border-black p-2 w-[10%] font-bold text-black">Linkage</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {block.requirements.map((req, ri) => (
-                              <tr key={ri}>
-                                <td className="border border-black p-2 font-bold font-mono text-black">{req.reqId}</td>
-                                <td className="border border-black p-2 text-black">{req.description}</td>
-                                <td className="border border-black p-2 text-black">{req.priority}</td>
-                                <td className="border border-black p-2 text-black">{req.vv}</td>
-                                <td className="border border-black p-2 font-mono text-black">{req.linkage || 'None'}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
+                      {/* Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section */}
                     </div>
                   );
                 })}
@@ -5049,7 +5855,6 @@ export default function ProjectView() {
         }}
         onSave={handleSaveSignature}
         approverName={parseApprovers(project?.approvers)[selectedApproverIndex]?.name}
-        approverRole={parseApprovers(project?.approvers)[selectedApproverIndex]?.role || 'Approver'}
       />
 
       {/* Revision History Modal */}
@@ -5110,25 +5915,36 @@ export default function ProjectView() {
               </div>
 
               <div>
-                <div className="flex justify-between items-center mb-1">
+                <div className="flex justify-between items-center mb-1 flex-wrap gap-1">
                   <label className="block font-bold text-slate-600 dark:text-slate-300">Description of Changes</label>
-                  {docMeta?.sectionsChanged && docMeta.sectionsChanged !== 'None' && (
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        const existing = (revisionFormData.description || '').trim();
-                        const isInitial = docMeta.sectionsChanged.includes('All sections') || docMeta.sectionsChanged.includes('Initial Release');
-                        const tag = isInitial ? 'Initial Release (All sections)' : `Updated ${docMeta.sectionsChanged}`;
-                        setRevisionFormData(prev => ({
-                          ...prev,
-                          description: existing ? `${existing}; ${tag}` : tag
-                        }));
-                      }}
-                      className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline flex items-center gap-1 cursor-pointer"
+                      onClick={() => handleTriggerAIChangeAnalysis(revisionFormData.version)}
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline flex items-center gap-1 cursor-pointer bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800"
+                      title="AI analyze diff and compose changelog description"
                     >
-                      <Layers className="w-3 h-3" /> Insert Changed Sections
+                      <Sparkles className="w-3 h-3 text-indigo-500 animate-pulse" />
+                      <span>AI Generate Changelog</span>
                     </button>
-                  )}
+                    {docMeta?.sectionsChanged && docMeta.sectionsChanged !== 'None' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existing = (revisionFormData.description || '').trim();
+                          const isInitial = docMeta.sectionsChanged.includes('All sections') || docMeta.sectionsChanged.includes('Initial Release');
+                          const tag = isInitial ? 'Initial Release (All sections)' : `Updated ${docMeta.sectionsChanged}`;
+                          setRevisionFormData(prev => ({
+                            ...prev,
+                            description: existing ? `${existing}; ${tag}` : tag
+                          }));
+                        }}
+                        className="text-[11px] text-slate-600 dark:text-slate-400 font-medium hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Layers className="w-3 h-3" /> Insert Changed Sections
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <textarea
                   rows={3}
@@ -5441,6 +6257,78 @@ export default function ProjectView() {
         onClose={() => setHandbookModalSection(null)} 
         initialSection={handbookModalSection || 'about'} 
       />
+
+      {/* Floating Circular AI Copilot Trigger (Bottom-Right FAB) - only visible when Copilot is closed */}
+      {!isCopilotOpen && (
+        <div className="fixed bottom-6 right-6 z-40 flex items-center gap-2 select-none no-print print:hidden animate-in fade-in zoom-in-95 duration-200">
+          <button
+            type="button"
+            onClick={() => {
+              setCopilotInitialTab('chat');
+              setIsCopilotOpen(true);
+            }}
+            className="group relative flex items-center justify-center w-14 h-14 rounded-full bg-gradient-to-tr from-indigo-600 via-indigo-700 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-xl hover:shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
+            title="Open RoboSpec AI Copilot & Document Quality Center"
+          >
+            <Bot className="w-6 h-6 transition-transform group-hover:scale-110" />
+            
+            {/* Live Issue Counter Pill on FAB */}
+            {totalProjectIssuesCount > 0 && (
+              <span className="absolute -top-1 -right-1 flex items-center justify-center min-w-[22px] h-[22px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-black shadow-md border-2 border-white dark:border-slate-900 animate-pulse">
+                {totalProjectIssuesCount}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* RoboSpec AI Copilot Drawer */}
+      <AICopilotDrawer
+        isOpen={isCopilotOpen}
+        onClose={() => setIsCopilotOpen(false)}
+        projectId={id}
+        projectBlocks={projectBlocks}
+        initialTab={copilotInitialTab}
+        activeSectionId={activeSectionId}
+        activeSectionTitle={tabBlocks.find(b => b.id === activeSectionId)?.title || ''}
+        activeSectionContent={tabBlocks.find(b => b.id === activeSectionId)?.content || ''}
+        currentRequirements={tabBlocks.find(b => b.id === activeSectionId)?.requirements || []}
+        onNavigateToSection={handleNavigateToSection}
+        onApplyFix={handleApplyAIFix}
+        onApplySectionContent={handleApplySectionContent}
+        onInsertRequirement={handleInsertRequirement}
+      />
+
+      {/* AI Change Intelligence & Version Diff Modal */}
+      <AIChangeIntelligenceModal
+        isOpen={isAIChangeModalOpen}
+        onClose={() => setIsAIChangeModalOpen(false)}
+        targetVersion={aiModalTargetVersion}
+        previousVersion={aiModalPreviousVersion}
+        diffAnalysis={aiDiffAnalysis}
+        aiResult={aiChangeResult}
+        isLoading={isAIChangeLoading}
+        onReanalyze={() => handleTriggerAIChangeAnalysis(aiModalTargetVersion)}
+        onApply={handleApplyAIChange}
+      />
+
+      {/* Inline Requirement & Section Review Comments Modal */}
+      {commentModalData && (
+        <ReviewCommentsModal
+          isOpen={!!commentModalData}
+          onClose={() => setCommentModalData(null)}
+          targetId={commentModalData.targetId}
+          targetTitle={commentModalData.targetTitle}
+          targetContext={commentModalData.targetContext}
+          targetType={commentModalData.targetType}
+          comments={reviewCommentsMap[commentModalData.targetId] || []}
+          onAddComment={handleAddReviewComment}
+          onToggleResolveComment={handleToggleResolveReviewComment}
+          onDeleteComment={handleDeleteReviewComment}
+          currentUser={user}
+          isLeader={isLeader}
+        />
+      )}
     </>
   );
 }

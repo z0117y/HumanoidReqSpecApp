@@ -24,6 +24,9 @@ frontend/dist/
 # Test exports and generated documents
 exports/
 *.docx
+backend/latest_export.html
+backend/*.html
+backend/scratch/
 
 # Large reference PDFs and heavy binary assets (Keep repo lightweight)
 *.pdf

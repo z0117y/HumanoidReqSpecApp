@@ -7,6 +7,21 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "server": "node server.js",
+    "demo:seed": "node scripts/seed_htg_demo.js",
+    "seed:demo": "node scripts/seed_htg_demo.js",
+    "seed:all": "node scripts/seed_htg_demo.js",
+    "seed:setup": "node scripts/seed_section_1_setup.js",
+    "seed:sec1": "node scripts/seed_section_1_setup.js",
+    "seed:rtm": "node scripts/seed_section_2_rtm.js",
+    "seed:sec2": "node scripts/seed_section_2_rtm.js",
+    "seed:business": "node scripts/seed_section_3_business.js",
+    "seed:sec3": "node scripts/seed_section_3_business.js",
+    "seed:stakeholder": "node scripts/seed_section_4_stakeholder.js",
+    "seed:sec4": "node scripts/seed_section_4_stakeholder.js",
+    "seed:system": "node scripts/seed_section_5_system.js",
+    "seed:sec5": "node scripts/seed_section_5_system.js",
+    "seed:software": "node scripts/seed_section_6_software.js",
+    "seed:sec6": "node scripts/seed_section_6_software.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -14,11 +29,13 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@google/genai": "^2.32.0",
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "docx": "^9.6.1",
     "dotenv": "^17.4.0",
     "express": "^5.2.1",
+    "openai": "^7.47.0",
     "puppeteer": "^24.40.0"
   }
 }

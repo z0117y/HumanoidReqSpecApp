@@ -276,10 +276,13 @@ export default function TraceabilityMatrix({
   }), [brs, allReqs]);
 
   // 4. Missing V&V method
-  const missingVvReqs = useMemo(() => allReqs.filter(r => !r.vv && !r.v_and_v), [allReqs]);
+  const missingVvReqs = useMemo(() => allReqs.filter(r => {
+    const val = r.vv || r.v_and_v;
+    return !val || (typeof val === 'string' && !val.trim());
+  }), [allReqs]);
 
-  // Total issues
-  const totalIssuesCount = unlinkedReqs.length + brokenLinkageReqs.length + uncoveredBrs.length;
+  // Total issues (traceability links + V&V completeness)
+  const totalIssuesCount = unlinkedReqs.length + brokenLinkageReqs.length + uncoveredBrs.length + missingVvReqs.length;
 
   const filteredDiagnosticsItems = useMemo(() => {
     const items = [];
@@ -292,7 +295,7 @@ export default function TraceabilityMatrix({
     if (diagFilter === 'all' || diagFilter === 'uncovered') {
       uncoveredBrs.forEach(r => items.push({ reqId: r.reqId, _sectionId: r._sectionId, description: r.description, type: 'uncovered', req: r }));
     }
-    if (diagFilter === 'vv') {
+    if (diagFilter === 'all' || diagFilter === 'vv') {
       missingVvReqs.forEach(r => items.push({ reqId: r.reqId, _sectionId: r._sectionId, description: r.description, type: 'vv', req: r }));
     }
     return items;
@@ -687,13 +690,13 @@ export default function TraceabilityMatrix({
                   </div>
                 ))}
               </div>
-            ) : totalIssuesCount === 0 && diagFilter !== 'vv' ? (
+            ) : totalIssuesCount === 0 ? (
               <div className="flex items-center gap-3 bg-emerald-50/50 dark:bg-emerald-950/30 p-4 border border-emerald-200 dark:border-emerald-800 rounded-xl text-emerald-800 dark:text-emerald-300 shadow-xs font-medium text-xs">
                 <CheckCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <div>
                   <span className="font-bold text-emerald-950 dark:text-emerald-200">Complete end-to-end alignment verified!</span>
                   <p className="text-emerald-700 dark:text-emerald-400 mt-0.5">
-                    100% of Stakeholder, System, Hardware, and Software requirements have valid upward parent traces, and all Business Requirements are covered downstream.
+                    100% of Stakeholder, System, Hardware, and Software requirements have valid upward parent traces, complete V&amp;V methods assigned, and all Business Requirements are covered downstream.
                   </p>
                 </div>
               </div>
@@ -1156,7 +1159,7 @@ export default function TraceabilityMatrix({
                 <select
                   value={editVvValue}
                   onChange={(e) => setEditVvValue(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition mb-2"
+                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition"
                 >
                   <option value="">Select standard V&amp;V method...</option>
                   <option value="A: Inspection">A: Inspection</option>
@@ -1171,13 +1174,6 @@ export default function TraceabilityMatrix({
                     <option value={editVvValue}>{editVvValue}</option>
                   )}
                 </select>
-                <input
-                  type="text"
-                  value={editVvValue}
-                  onChange={(e) => setEditVvValue(e.target.value)}
-                  placeholder="Or type custom V&V method (e.g. SLAM accuracy testing, Bench test)"
-                  className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition"
-                />
               </div>
             </div>
 

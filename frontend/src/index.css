@@ -3,12 +3,12 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --color-brand-bg: #eaeef8;
+  --color-brand-bg: #f8fafc;
   --color-brand-card: #ffffff;
-  --color-brand-purple: #8b5cf6;
-  --color-brand-light-purple: #e2e8f0;
-  --color-brand-text: #1f2937;
-  --color-brand-input: #f1f5f9;
+  --color-brand-purple: #6366f1;
+  --color-brand-light-purple: #e0e7ff;
+  --color-brand-text: #0f172a;
+  --color-brand-input: #f8fafc;
 }
 
 @layer base {
@@ -589,20 +589,87 @@ html.dark .jodit-ui-form__group select {
   color: #f1f5f9 !important;
 }
 
-/* Universal Dark Mode Table Overrides for Preview All, Preview Section, Jodit & SRS Tables */
+/* ========================================================================= */
+/* UNIVERSAL TABLE STYLING FOR PREVIEW (LIGHT & DARK MODE)                  */
+/* ========================================================================= */
+
+/* 1. Base Table Structure for Preview (Light Mode) */
+.preview-document table,
+.preview-document table.srs-table,
+.preview-document .prose table,
+.preview-document .rich-text-content table,
+.preview-document table[border] {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  border: 1px solid #cbd5e1 !important; /* slate-300 */
+  margin-top: 1rem !important;
+  margin-bottom: 1.25rem !important;
+  font-size: 10pt !important;
+  white-space: normal !important;
+}
+
+.preview-document table th,
+.preview-document table td,
+.preview-document table.srs-table th,
+.preview-document table.srs-table td,
+.preview-document .prose table th,
+.preview-document .prose table td,
+.preview-document .rich-text-content table th,
+.preview-document .rich-text-content table td {
+  border: 1px solid #cbd5e1 !important; /* slate-300 */
+  padding: 8px 12px !important;
+  vertical-align: top !important;
+  white-space: normal !important;
+}
+
+.preview-document table th,
+.preview-document table.srs-table th,
+.preview-document .prose table th,
+.preview-document .rich-text-content table th {
+  background-color: #f1f5f9 !important; /* slate-100 */
+  color: #0f172a !important; /* slate-900 */
+  font-weight: 700 !important;
+  text-align: left !important;
+}
+
+.preview-document table tbody tr:nth-child(even),
+.preview-document table.srs-table tbody tr:nth-child(even),
+.preview-document .prose table tbody tr:nth-child(even) {
+  background-color: #f8fafc !important; /* slate-50 */
+}
+
+/* Captions in Preview */
+.preview-document caption,
+.preview-document .table-caption,
+caption.srs-caption {
+  caption-side: top !important;
+  text-align: left !important;
+  font-size: 10pt !important;
+  font-weight: 700 !important;
+  font-style: italic !important;
+  padding-bottom: 8px !important;
+  color: #334155 !important;
+}
+
+/* 2. Universal Dark Mode Table Overrides for Preview All, Preview Section, Jodit & SRS Tables */
 html.dark .prose table,
 html.dark .preview-document table,
 html.dark table.srs-table,
 html.dark .jodit-wysiwyg table {
   background-color: transparent !important;
-  border-color: #334155 !important;
+  border-collapse: collapse !important;
+  border: 1px solid #334155 !important; /* slate-700 */
 }
 
-html.dark .prose table *,
-html.dark .preview-document table *,
-html.dark table.srs-table *,
-html.dark .jodit-wysiwyg table * {
-  border-color: #334155 !important;
+html.dark .prose table th,
+html.dark .prose table td,
+html.dark .preview-document table th,
+html.dark .preview-document table td,
+html.dark table.srs-table th,
+html.dark table.srs-table td,
+html.dark .jodit-wysiwyg table th,
+html.dark .jodit-wysiwyg table td {
+  border: 1px solid #334155 !important; /* slate-700 */
 }
 
 html.dark .prose thead,
@@ -651,7 +718,7 @@ html.dark .jodit-wysiwyg td * {
   color: #e2e8f0 !important;
 }
 
-/* Neutralize any inline white/light background styles (e.g. #f8fafc, #f1f5f9, #ffffff, white, rgb(248, 249, 250)) from HTML */
+/* Neutralize any inline white/light background styles from HTML in dark mode */
 html.dark .prose table [style*="background"],
 html.dark .preview-document table [style*="background"],
 html.dark table.srs-table [style*="background"],
@@ -671,7 +738,7 @@ html.dark .jodit-wysiwyg table th[style*="background"] {
   color: #f8fafc !important;
 }
 
-/* Neutralize any inline dark font color styles (e.g. #1e293b, black, #000) that would be unreadable on dark backgrounds */
+/* Neutralize any inline dark font color styles in dark mode */
 html.dark .prose table [style*="color: #1e293b"],
 html.dark .prose table [style*="color:#1e293b"],
 html.dark .preview-document table [style*="color: #1e293b"],
@@ -687,7 +754,13 @@ html.dark .jodit-wysiwyg table [style*="color:#1e293b"] {
 html.dark .prose table tbody tr:nth-child(even),
 html.dark .preview-document table tbody tr:nth-child(even),
 html.dark table.srs-table tbody tr:nth-child(even) {
-  background-color: rgba(30, 41, 59, 0.35) !important;
+  background-color: rgba(30, 41, 59, 0.45) !important;
+}
+
+html.dark .preview-document caption,
+html.dark .preview-document .table-caption,
+html.dark caption.srs-caption {
+  color: #93c5fd !important;
 }
 
 /* Diagram image background in dark mode */

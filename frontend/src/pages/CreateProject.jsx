@@ -531,8 +531,8 @@ export default function CreateProject() {
             <button type="button" onClick={() => navigate('/')} className="px-6 py-2 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-800 transition">
               Discard
             </button>
-            <button type="submit" className="flex items-center px-6 py-2 bg-[#EEF2F6] dark:bg-blue-900/40 text-[#1E3A8A] dark:text-blue-300 font-semibold border border-gray-300 dark:border-blue-800/60 rounded-lg text-sm hover:bg-[#D5E2F8] dark:hover:bg-blue-900/60 transition">
-              <Save className="w-4 h-4 mr-2 text-[#1E3A8A] dark:text-blue-300" /> Create project
+            <button type="submit" className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer">
+              <Save className="w-4 h-4 mr-2" /> Create project
             </button>
           </div>
 

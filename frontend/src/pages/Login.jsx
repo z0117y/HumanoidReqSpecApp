@@ -7,9 +7,10 @@ export default function Login() {
   const [emailOrUsername, setEmailOrUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
   const { login, user } = useAuth();
   const navigate = useNavigate();
-  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (user) {
@@ -21,15 +22,18 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setIsSubmitting(true);
     try {
-      await login(emailOrUsername, password);
-      // Let the useEffect handle the redirection once the user state is populated
+      await login(emailOrUsername.trim(), password);
+      navigate('/');
     } catch (err) {
       if (err.message && err.message.toLowerCase().includes('email not confirmed')) {
         setError("Email not confirmed yet. In your Supabase Dashboard -> Authentication -> Users, find your email, click the '...' menu, and select 'Confirm user'.");
       } else {
         setError(err.message || 'Failed to sign in. Please check your credentials.');
       }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -106,9 +110,17 @@ export default function Login() {
             <div className="pt-4">
               <button
                 type="submit"
-                className="w-full flex justify-center py-3 px-4 rounded-full text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+                disabled={isSubmitting}
+                className="w-full flex justify-center py-3 px-4 rounded-full text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
               >
-                Sign in
+                {isSubmitting ? (
+                  <span className="flex items-center gap-2">
+                    <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                    Signing in...
+                  </span>
+                ) : (
+                  'Sign in'
+                )}
               </button>
             </div>
           </form>

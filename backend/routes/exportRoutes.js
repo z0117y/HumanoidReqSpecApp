@@ -6,6 +6,13 @@ const cheerio = require('cheerio');
 const fs = require('fs');
 const path = require('path');
 
+let standardTableSkeletons = {};
+try {
+    standardTableSkeletons = require('../data/standardTableSkeletons.json');
+} catch (e) {
+    console.warn('Could not load standardTableSkeletons.json:', e.message);
+}
+
 // Helper: Microsoft Word Standard Margin Presets
 const getMarginConfig = (preset) => {
     switch ((preset || '').toLowerCase()) {
@@ -112,14 +119,16 @@ const parseApprovers = (approversStr) => {
 const buildRtmData = (projectBlocks) => {
     const allReqs = [];
     Object.keys(projectBlocks || {}).forEach(key => {
-        const blocks = projectBlocks[key] || [];
-        blocks.forEach(b => {
-            if (b.requirements && Array.isArray(b.requirements)) {
-                b.requirements.forEach(r => {
-                    allReqs.push({ ...r, sectionId: b.id });
-                });
-            }
-        });
+        const blocks = projectBlocks[key];
+        if (Array.isArray(blocks)) {
+            blocks.forEach(b => {
+                if (b && b.requirements && Array.isArray(b.requirements)) {
+                    b.requirements.forEach(r => {
+                        allReqs.push({ ...r, sectionId: b.id });
+                    });
+                }
+            });
+        }
     });
 
     const getReqCategory = (r) => {
@@ -335,13 +344,14 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
     }
 
     // Sections 3, 4, 5, 6
+    const pb = projectBlocks || {};
     sectionOrder.forEach(sec => {
         if (!options[sec.key]) return;
-        const blocks = projectBlocks[sec.key] || 
-                       (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
-                        sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
-                        sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
-                        sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        const blocks = pb[sec.key] || 
+                       (sec.key === 'BusinessRS' ? pb['Business Requirements'] :
+                        sec.key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
+                        sec.key === 'SystemRS' ? pb['System Requirements'] :
+                        sec.key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
         
         const mainPage = getSectionPageNum(String(sec.num));
         items.push({ 
@@ -355,16 +365,49 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
 
         // Subsections with hierarchy indentation
         blocks.forEach(b => {
-            const depth = b.id.split('.').length;
-            const pageNum = getSectionPageNum(b.id);
-            const anchorSlug = b.id.replace(/\./g, '-');
+            if (!b || !b.id) return;
+            const bIdStr = String(b.id);
+            const depth = bIdStr.split('.').length;
+            const pageNum = getSectionPageNum(bIdStr);
+            const anchorSlug = bIdStr.replace(/\./g, '-');
             items.push({
-                title: `${b.id}. ${b.title}`,
+                title: `${bIdStr}. ${b.title || ''}`,
                 page: String(pageNum),
                 depth: Math.min(depth, 4),
                 isMain: false,
+                isTable: false,
                 anchorId: `sec-${anchorSlug}`,
-                bookmark: `bm_sec_${b.id.replace(/\./g, '_')}`
+                bookmark: `bm_sec_${bIdStr.replace(/\./g, '_')}`
+            });
+
+            // Include any custom or predefined standard tables under this section in the Table of Contents
+            const blockTables = [];
+            if (b.content && b.content.includes('<table')) {
+                const $ = cheerio.load(b.content);
+                $('table').each((tIdx, tbl) => {
+                    const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
+                                $(tbl).attr('data-caption') || `Table in ${b.title}`;
+                    const num = $(tbl).attr('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
+                    blockTables.push({ num, title: cap });
+                });
+            }
+            if (blockTables.length === 0 && standardTableSkeletons[b.id]) {
+                const skel = standardTableSkeletons[b.id];
+                blockTables.push({ num: skel.tableNum, title: skel.caption || skel.title });
+            }
+
+            blockTables.forEach(t => {
+                const tblSlug = t.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                const tblBm = 'bm_tab_' + t.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                items.push({
+                    title: `${t.num}: ${t.title}`,
+                    page: String(pageNum),
+                    depth: Math.min(depth + 1, 5),
+                    isMain: false,
+                    isTable: true,
+                    anchorId: `tab-${tblSlug}`,
+                    bookmark: tblBm
+                });
             });
         });
     });
@@ -393,17 +436,19 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     }
 
     // Scan blocks for figures and requirement tables
+    const pb = projectBlocks || {};
     const sectionKeys = ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
     sectionKeys.forEach(key => {
         if (!exportOptions[key]) return;
-        const blocks = projectBlocks[key] || 
-                       (key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
-                        key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
-                        key === 'SystemRS' ? projectBlocks['System Requirements'] :
-                        key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        const blocks = pb[key] || 
+                       (key === 'BusinessRS' ? pb['Business Requirements'] :
+                        key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
+                        key === 'SystemRS' ? pb['System Requirements'] :
+                        key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
         
         blocks.forEach(b => {
             // Check HTML content for <figure> and <img>
+            let foundTbl = false;
             if (b.content) {
                 const $ = cheerio.load(b.content);
                 $('figure').each((idx, fig) => {
@@ -427,21 +472,27 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
 
                 // Check for custom tables inside content
                 $('table').each((idx, tbl) => {
-                    const caption = $(tbl).find('caption').text().trim() || `Custom Table in ${b.title}`;
-                    const tblNum = `Table ${b.id}.${idx + 1}`;
+                    foundTbl = true;
+                    const caption = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
+                                    $(tbl).attr('data-caption') || `Table in ${b.title}`;
+                    const tblNum = $(tbl).attr('data-table-num') || `Table ${b.id}.${idx + 1}`;
                     const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
                     tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
                 });
             }
 
-            // Requirements Table for this block
-            if (b.requirements && b.requirements.length > 0) {
-                const reqTblNum = `Table ${b.id}.1`;
-                const tblSlug = reqTblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                const tblBm = 'bm_tab_' + reqTblNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                tables.push({ num: reqTblNum, title: `Requirements for ${b.title}`, sectionId: b.id, page: String(getTablePageNum(reqTblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+            // If no table inside content, check standard skeleton
+            if (!foundTbl && standardTableSkeletons[b.id]) {
+                const skel = standardTableSkeletons[b.id];
+                const tblNum = skel.tableNum;
+                const caption = skel.caption || skel.title;
+                const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
             }
+
+            // Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section.
         });
     });
 
@@ -812,7 +863,7 @@ router.post('/pdf', async (req, res) => {
             const dateWritten = project.dateWritten || project.releaseDate || '-';
             const dateReviewed = project.dateReviewed || (approvers.some(a => a.signature && a.signature !== 'Pending') ? project.releaseDate : '-');
             const docStatus = project.docStatus || (approvers.length > 0 && approvers.every(a => a.signature && a.signature !== 'Pending') ? 'Final' : 'Draft');
-            const sectionsChanged = project.sectionsChanged || 'Section 3.6.1, Section 3.8.2';
+            const sectionsChanged = project.sectionsChanged || 'All sections (Initial Release)';
 
             const revHistory = (revisionHistory && revisionHistory.length > 0) ? revisionHistory : [
               {
@@ -908,7 +959,7 @@ router.post('/pdf', async (req, res) => {
     ${tocItems.map(item => `
       <div class="toc-item ${item.isMain ? 'toc-main' : ''}">
         <a href="#${item.anchorId}" class="toc-link">
-          <span class="toc-title" style="padding-left: ${(item.depth - 1) * 14}px; ${item.isMain ? 'font-weight: 700; color: #0f172a;' : 'font-weight: 400; color: #334155;'}">
+          <span class="toc-title" style="padding-left: ${(item.depth - 1) * 14}px; ${item.isMain ? 'font-weight: 700; color: #0f172a;' : (item.isTable ? 'font-style: italic; color: #475569;' : 'font-weight: 400; color: #334155;')}">
             ${item.title}
           </span>
           <span class="toc-leader"></span>
@@ -1136,13 +1187,14 @@ router.post('/pdf', async (req, res) => {
         };
 
         // Sections 3, 4, 5, 6
+        const pb = projectBlocks || {};
         sectionOrder.forEach(sec => {
             if (!options[sec.key]) return;
-            const blocks = projectBlocks[sec.key] || 
-                           (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
-                            sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
-                            sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
-                            sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+            const blocks = pb[sec.key] || 
+                           (sec.key === 'BusinessRS' ? pb['Business Requirements'] :
+                            sec.key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
+                            sec.key === 'SystemRS' ? pb['System Requirements'] :
+                            sec.key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
             
             if (!blocks || blocks.length === 0) return;
 
@@ -1169,35 +1221,7 @@ router.post('/pdf', async (req, res) => {
 `;
                 }
 
-                // Requirements Table
-                if (block.requirements && block.requirements.length > 0) {
-                    const tblAnchor = `tab-${('Table ' + block.id + '.1').replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
-                    html += `
-  <div class="table-caption" id="${tblAnchor}">Table ${block.id}.1: Requirements for ${block.title}</div>
-  <table>
-    <thead>
-      <tr>
-        <th style="width: 14%;">Req ID</th>
-        <th style="width: 44%;">Description</th>
-        <th style="width: 14%;">Priority</th>
-        <th style="width: 16%;">V&amp;V Method</th>
-        <th style="width: 12%;">Linkage</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${block.requirements.map(r => `
-        <tr>
-          <td><strong>${r.reqId || ''}</strong></td>
-          <td>${r.description || ''}</td>
-          <td>${r.priority || 'Medium'}</td>
-          <td>${r.v_and_v || r.vv || ''}</td>
-          <td>${r.linkage || ''}</td>
-        </tr>
-      `).join('')}
-    </tbody>
-  </table>
-`;
-                }
+                // Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section.
             });
         });
 
@@ -1655,7 +1679,7 @@ router.post('/docx', async (req, res) => {
             const dateWritten = project.dateWritten || project.releaseDate || "-";
             const dateReviewed = project.dateReviewed || (approvers.some(a => a.signature && a.signature !== 'Pending') ? project.releaseDate : "-");
             const docStatus = project.docStatus || (approvers.length > 0 && approvers.every(a => a.signature && a.signature !== 'Pending') ? "Final" : "Draft");
-            const sectionsChanged = project.sectionsChanged || "Section 3.6.1, Section 3.8.2";
+            const sectionsChanged = project.sectionsChanged || 'All sections (Initial Release)';
 
             const metadataRows = [
                 ["Title of document", `Humanoid Requirements Specification for ${project.name}`],
@@ -1782,7 +1806,8 @@ router.post('/docx', async (req, res) => {
                                 children: [new TextRun({ 
                                     text: (item.depth > 1 ? '    '.repeat(item.depth - 1) : '') + item.title,
                                     bold: item.isMain,
-                                    color: "1E293B"
+                                    italics: !!item.isTable,
+                                    color: item.isTable ? "475569" : "1E293B"
                                 })]
                             })
                         ],
@@ -2238,13 +2263,15 @@ router.post('/docx', async (req, res) => {
         }
 
         // 4. Hierarchical Requirements Specification Sections (Sections 3, 4, 5, 6 - Portrait Section)
+        const pb = projectBlocks || {};
         sectionOrder.forEach(sec => {
-            const blocks = projectBlocks[sec.key] || 
-                           (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
-                            sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
-                            sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
-                            sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
-            if (!blocks || blocks.length === 0 || !options[sec.key]) return;
+            if (!options[sec.key]) return;
+            const blocks = pb[sec.key] || 
+                           (sec.key === 'BusinessRS' ? pb['Business Requirements'] :
+                            sec.key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
+                            sec.key === 'SystemRS' ? pb['System Requirements'] :
+                            sec.key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
+            if (!blocks || blocks.length === 0) return;
 
             bodyChildren.push(
                 new Paragraph({
@@ -2289,44 +2316,7 @@ router.post('/docx', async (req, res) => {
                     }
                 }
 
-                // Add block requirements table
-                if (block.requirements && block.requirements.length > 0) {
-                    const reqHeader = new TableRow({
-                        children: [
-                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Req ID", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
-                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Description", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 45, type: WidthType.PERCENTAGE } }),
-                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Priority", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
-                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "V&V Method", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 15, type: WidthType.PERCENTAGE } }),
-                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Linkage", bold: true })] })], borders: cellBorders, shading: { fill: "F1F5F9" }, width: { size: 10, type: WidthType.PERCENTAGE } })
-                        ]
-                    });
-
-                    const reqRows = block.requirements.map(r => new TableRow({
-                        children: [
-                            new TableCell({ children: [new Paragraph({ text: r.reqId || "" })], borders: cellBorders }),
-                            new TableCell({ children: [new Paragraph({ text: r.description || "" })], borders: cellBorders }),
-                            new TableCell({ children: [new Paragraph({ text: r.priority || "" })], borders: cellBorders }),
-                            new TableCell({ children: [new Paragraph({ text: r.v_and_v || r.vv || "" })], borders: cellBorders }),
-                            new TableCell({ children: [new Paragraph({ text: r.linkage || "" })], borders: cellBorders })
-                        ]
-                    }));
-
-                    const tblBm = `bm_tab_${('Table_' + block.id + '_1').replace(/[^a-zA-Z0-9_]/g, '_')}`;
-
-                    bodyChildren.push(
-                        new Paragraph({
-                            children: [
-                                new Bookmark({
-                                    id: tblBm,
-                                    children: [new TextRun({ text: `Table ${block.id}.1: Requirements for ${block.title}`, italics: true })]
-                                })
-                            ],
-                            spacing: { before: 100, after: 100 }
-                        }),
-                        new Table({ rows: [reqHeader, ...reqRows], width: { size: 100, type: WidthType.PERCENTAGE } }),
-                        new Paragraph({ text: "", spacing: { after: 200 } })
-                    );
-                }
+                // Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section.
             });
 
             bodyChildren.push(new PageBreak());

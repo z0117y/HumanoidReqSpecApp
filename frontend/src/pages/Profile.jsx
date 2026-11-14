@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Camera, Save, User } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Camera, Save, User, Mail, ShieldCheck, AlertCircle, CheckCircle2, ArrowLeft, RefreshCw, KeyRound, Clock, MessageSquare, ArrowRight, Send } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 
@@ -8,39 +9,69 @@ export default function Profile() {
   
   const [profile, setProfile] = useState({
     username: user?.name || '',
-    email: user?.email || '',
     description: user?.description || '',
     avatar: user?.avatarUrl || null
   });
   const [selectedFile, setSelectedFile] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
+
+  // Email change & verification states
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [isSendingEmailLink, setIsSendingEmailLink] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [notification, setNotification] = useState(null); // { type: 'success' | 'error' | 'info', message: '' }
 
   useEffect(() => {
     if (user) {
       setProfile({
         username: user.name || '',
-        email: user.email || '',
         description: user.description || '',
         avatar: user.avatarUrl || null
       });
+      checkPendingEmail();
     }
   }, [user]);
+
+  // Check if Supabase has a pending unconfirmed email for this user
+  const checkPendingEmail = async () => {
+    try {
+      const { data: { user: authUser } } = await supabase.auth.getUser();
+      if (authUser?.new_email) {
+        setPendingEmail(authUser.new_email);
+      } else {
+        setPendingEmail('');
+      }
+    } catch (e) {
+      console.warn('Could not check pending email:', e);
+    }
+  };
 
   const handleAvatarChange = (e) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedFile(file);
       const imgUrl = URL.createObjectURL(file);
-      setProfile({...profile, avatar: imgUrl});
+      setProfile({ ...profile, avatar: imgUrl });
     }
+  };
+
+  const showNotification = (type, message) => {
+    setNotification({ type, message });
+    setTimeout(() => {
+      setNotification(null);
+    }, 6000);
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
     setIsSaving(true);
+    setNotification(null);
+
     try {
       let avatarUrl = profile.avatar;
 
+      // 1. Upload Avatar if selected
       if (selectedFile) {
         const fileExt = selectedFile.name.split('.').pop();
         const fileName = `${user.id}-${Date.now()}.${fileExt}`;
@@ -59,120 +90,424 @@ export default function Profile() {
         avatarUrl = data?.publicUrl || '';
       }
 
-      const { error } = await supabase
+      // 2. Update public profiles table
+      const { error: profileError } = await supabase
         .from('profiles')
         .update({
-          username: profile.username,
+          username: profile.username.trim(),
           profile_image_url: avatarUrl,
-          description: profile.description
+          description: profile.description.trim()
         })
         .eq('id', user.id);
 
-      if (error) throw error;
+      if (profileError) throw profileError;
 
       if (refreshProfile) {
         await refreshProfile();
       }
 
       setSelectedFile(null);
-      alert("Profile saved successfully!");
+      showNotification('success', 'Profile updated successfully!');
     } catch (err) {
       console.error('Error saving profile:', err);
-      alert("Error saving profile: " + err.message);
+      showNotification('error', err.message || 'Error saving profile.');
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleResetPassword = async () => {
+  // Send verification link to change email
+  const handleSendEmailChangeLink = async (e) => {
+    if (e) e.preventDefault();
+    const targetEmail = newEmailInput.trim();
+    if (!targetEmail) {
+      showNotification('error', 'Please enter a new email address.');
+      return;
+    }
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(targetEmail)) {
+      showNotification('error', 'Please enter a valid email address format.');
+      return;
+    }
+    if (targetEmail.toLowerCase() === (user?.email || '').toLowerCase()) {
+      showNotification('error', 'The new email must be different from your current email.');
+      return;
+    }
+
+    setIsSendingEmailLink(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(profile.email, {
-        redirectTo: window.location.origin + '/reset-password',
-      });
+      const { error } = await supabase.auth.updateUser(
+        { email: targetEmail },
+        { emailRedirectTo: `${window.location.origin}/profile` }
+      );
+
       if (error) throw error;
-      alert("Password reset link sent to your email!");
+
+      setPendingEmail(targetEmail);
+      setNewEmailInput('');
+      showNotification('success', `Verification link sent to ${targetEmail}! Please check your email inbox to confirm.`);
     } catch (err) {
-      console.error('Error sending reset link:', err);
-      alert("Failed to send reset link: " + err.message);
+      console.error('Error sending email change link:', err);
+      showNotification('error', err.message || 'Failed to send email verification link.');
+    } finally {
+      setIsSendingEmailLink(false);
     }
   };
 
+  const handleResendEmailVerification = async () => {
+    if (!pendingEmail) return;
+    setIsSendingEmailLink(true);
+    try {
+      const { error } = await supabase.auth.updateUser(
+        { email: pendingEmail },
+        { emailRedirectTo: `${window.location.origin}/profile` }
+      );
+      if (error) throw error;
+      showNotification('success', `Verification link resent to ${pendingEmail}! Check your inbox.`);
+    } catch (err) {
+      console.error('Error resending email link:', err);
+      showNotification('error', `Failed to resend: ${err.message}`);
+    } finally {
+      setIsSendingEmailLink(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setIsSendingReset(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(user?.email, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (error) throw error;
+      showNotification('success', `Password reset instructions sent to ${user?.email}!`);
+    } catch (err) {
+      console.error('Error sending reset link:', err);
+      showNotification('error', `Failed to send reset link: ${err.message}`);
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 animate-fade-in-up pb-20">
-      <div className="flex items-center space-x-4 mb-4">
-        <button onClick={() => window.history.back()} className="p-2 bg-white dark:bg-slate-800 text-gray-600 dark:text-slate-300 rounded-lg shadow-sm border border-gray-200 dark:border-slate-700 hover:bg-gray-50 dark:hover:bg-slate-700 transition flex items-center justify-center font-medium text-sm cursor-pointer">
-          <span className="mr-1">&larr;</span> Back
-        </button>
-        <h2 className="text-2xl font-semibold text-gray-900 dark:text-white tracking-tight">Profile Settings</h2>
+    <div className="max-w-3xl mx-auto space-y-5 animate-fade-in-up pb-12">
+      {/* Header bar */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <button 
+            type="button"
+            onClick={() => window.history.back()} 
+            className="p-2 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 rounded-xl shadow-2xs border border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition flex items-center justify-center font-medium text-xs cursor-pointer"
+            title="Go back"
+          >
+            <ArrowLeft className="w-4 h-4 mr-1 text-slate-500" /> Back
+          </button>
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">Profile Settings</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Manage your personal information and account credentials</p>
+          </div>
+        </div>
       </div>
 
-      <form onSubmit={handleSave} className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-gray-200 dark:border-slate-800 overflow-hidden">
-        <div className="p-8 space-y-8">
+      {/* Global In-app Toast / Notification Banner */}
+      {notification && (
+        <div className={`p-4 rounded-xl text-xs font-medium border flex items-center justify-between gap-3 shadow-xs animate-in fade-in slide-in-from-top-2 duration-200 ${
+          notification.type === 'success' 
+            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' 
+            : notification.type === 'error'
+            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+            : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+        }`}>
+          <div className="flex items-center gap-2">
+            {notification.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+            <span>{notification.message}</span>
+          </div>
+          <button type="button" onClick={() => setNotification(null)} className="text-xs opacity-70 hover:opacity-100 cursor-pointer">✕</button>
+        </div>
+      )}
+
+      {/* Pending Email Verification Notice */}
+      {pendingEmail && (
+        <div className="bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+              <Clock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">Email Verification In Progress</p>
+              <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
+                Confirmation email sent to <strong className="font-semibold text-amber-950 dark:text-white">{pendingEmail}</strong>. 
+                Please verify through your email inbox to activate the new address.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleResendEmailVerification}
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer shadow-2xs"
+          >
+            Resend Email
+          </button>
+        </div>
+      )}
+
+      {/* Profile Form Card */}
+      <form onSubmit={handleSave} className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+        <div className="p-6 sm:p-7 space-y-6">
           
-          {/* Avatar Section */}
-          <div className="flex flex-col sm:flex-row items-center gap-6 pb-6 border-b border-gray-100 dark:border-slate-800">
+          {/* Avatar & Header Section */}
+          <div className="flex flex-col sm:flex-row items-center gap-5 pb-6 border-b border-slate-100 dark:border-slate-800">
             <div className="relative group">
-              <div className="w-24 h-24 bg-gray-200 dark:bg-slate-800 rounded-full flex items-center justify-center overflow-hidden border-4 border-white dark:border-slate-700 shadow-sm">
+              <div className="w-20 h-20 bg-gradient-to-tr from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-700 rounded-full flex items-center justify-center overflow-hidden border-2 border-white dark:border-slate-700 shadow-xs">
                 {profile.avatar ? (
                   <img src={profile.avatar} alt="Avatar" className="w-full h-full object-cover" />
                 ) : (
-                  <User className="w-12 h-12 text-gray-400 dark:text-slate-500" />
+                  <User className="w-10 h-10 text-slate-400 dark:text-slate-500" />
                 )}
               </div>
-              <label className="absolute inset-0 flex items-center justify-center bg-black/50 rounded-full opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer text-white">
-                <Camera className="w-6 h-6" />
+              <label 
+                className="absolute inset-0 flex items-center justify-center bg-black/50 rounded-full opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer text-white backdrop-blur-2xs"
+                title="Upload avatar image"
+              >
+                <Camera className="w-5 h-5" />
                 <input type="file" className="hidden" accept="image/*" onChange={handleAvatarChange} />
               </label>
             </div>
+            
             <div className="text-center sm:text-left">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-white">{profile.username}</h3>
-              <p className="text-sm text-gray-500 dark:text-slate-400">{profile.email}</p>
+              <div className="flex items-center justify-center sm:justify-start gap-2">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">{profile.username || 'User Profile'}</h3>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/60">
+                  <ShieldCheck className="w-3 h-3 mr-0.5" /> Active
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{user?.email}</p>
             </div>
           </div>
 
           {/* Personal Information */}
-          <div className="space-y-5">
-            <h4 className="text-sm font-bold text-gray-800 dark:text-slate-100 uppercase tracking-wider">Personal Information</h4>
+          <div className="space-y-4">
+            <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Personal Information
+            </h4>
             
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Username Input */}
               <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Username</label>
-                <input type="text" className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none" value={profile.username} onChange={e => setProfile({...profile, username: e.target.value})} />
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Full Name / Username
+                </label>
+                <input 
+                  type="text" 
+                  required
+                  placeholder="Your display name"
+                  className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-xl p-2.5 text-xs focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition" 
+                  value={profile.username} 
+                  onChange={e => setProfile({ ...profile, username: e.target.value })} 
+                />
               </div>
+
+              {/* Primary Account Email Display */}
               <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Email Address</label>
-                <input type="email" required className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none" value={profile.email} onChange={e => setProfile({...profile, email: e.target.value})} />
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Primary Account Email
+                  </label>
+                  <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5">
+                    <CheckCircle2 className="w-3 h-3" /> Verified
+                  </span>
+                </div>
+                <div className="relative">
+                  <input 
+                    type="email" 
+                    readOnly 
+                    disabled
+                    value={user?.email || ''} 
+                    className="w-full border border-slate-200 dark:border-slate-700/60 bg-slate-50/80 dark:bg-slate-800/40 text-slate-600 dark:text-slate-400 rounded-xl p-2.5 text-xs outline-none cursor-not-allowed select-none"
+                  />
+                </div>
               </div>
             </div>
 
+            {/* Description / Bio */}
             <div>
-              <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Profile Description</label>
-              <textarea rows={3} className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none" placeholder="Tell us about your role..." value={profile.description} onChange={e => setProfile({...profile, description: e.target.value})} />
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Biography / Engineering Role
+              </label>
+              <textarea 
+                rows={3} 
+                className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 rounded-xl p-2.5 text-xs focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition" 
+                placeholder="e.g. Lead Humanoid Robotics Requirements Engineer..." 
+                value={profile.description} 
+                onChange={e => setProfile({ ...profile, description: e.target.value })} 
+              />
             </div>
           </div>
 
-          <div className="h-px bg-gray-100 dark:bg-slate-800 w-full" />
+          <div className="h-px bg-slate-100 dark:bg-slate-800 w-full" />
 
-          {/* Change Password */}
-          <div className="space-y-5">
-            <h4 className="text-sm font-bold text-gray-800 dark:text-slate-100 uppercase tracking-wider">Password Management</h4>
-            
-            <div className="bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-gray-800 dark:text-slate-100">Password Reset</p>
-                <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">We will send a password reset link to your registered email address.</p>
+          {/* Security & Credentials */}
+          <div className="space-y-4">
+            <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Security & Credentials
+            </h4>
+
+            {/* Change Email Address Card (Send Change Link) */}
+            <div className="bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-xl p-4.5 space-y-3.5">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Change Email Address</p>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                      (Current: <strong className="font-medium text-slate-700 dark:text-slate-300">{user?.email}</strong>)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Enter your new email address. We will send a confirmation link to verify and activate the change.
+                  </p>
+                </div>
               </div>
-              <button type="button" onClick={handleResetPassword} className="px-4 py-2 bg-white dark:bg-slate-700 border border-gray-300 dark:border-slate-600 text-gray-700 dark:text-slate-200 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-600 transition shadow-sm cursor-pointer shrink-0">
-                Send Reset Link
+
+              {/* Pending confirmation indicator if active */}
+              {pendingEmail && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                    <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>
+                      Confirmation link active for <strong className="font-bold text-amber-950 dark:text-white">{pendingEmail}</strong>. Check your inbox.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSendingEmailLink}
+                    onClick={handleResendEmailVerification}
+                    className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-[11px] font-semibold transition shrink-0 cursor-pointer shadow-2xs disabled:opacity-50"
+                  >
+                    {isSendingEmailLink ? 'Resending...' : 'Resend Link'}
+                  </button>
+                </div>
+              )}
+
+              {/* Email Input & Send Change Link Action */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                <div className="relative flex-1">
+                  <input
+                    type="email"
+                    placeholder="Enter new email address (e.g. user@newdomain.com)"
+                    value={newEmailInput}
+                    onChange={e => setNewEmailInput(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSendEmailChangeLink();
+                      }
+                    }}
+                    className="w-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={isSendingEmailLink || !newEmailInput.trim()}
+                  onClick={handleSendEmailChangeLink}
+                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition shadow-2xs cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                >
+                  {isSendingEmailLink ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Sending Link...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Send Change Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Password Reset Card (Send Reset Link) */}
+            <div className="bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-xl p-4.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Password Reset</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    We will send a secure password reset link to your registered email address ({user?.email}).
+                  </p>
+                </div>
+              </div>
+              <button 
+                type="button" 
+                disabled={isSendingReset}
+                onClick={handleResetPassword} 
+                className="px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700/70 transition shadow-2xs cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {isSendingReset ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Sending Link...</span>
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Send Reset Link</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
 
+          <div className="h-px bg-slate-100 dark:bg-slate-800 w-full" />
+
+          {/* Feedback & System Improvement */}
+          <div className="space-y-4">
+            <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              Feedback & System Support
+            </h4>
+            
+            <div className="bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Share Your Feedback</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Help us improve HumanoidReqSpecApp. Share your suggestions, report issues, or propose new AI verification features.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/feedback" 
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-400 rounded-lg text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-700/70 transition shadow-2xs cursor-pointer shrink-0"
+              >
+                <span>Give Feedback</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          </div>
+
           {/* Action Footer */}
-          <div className="flex justify-end pt-4">
-            <button type="submit" disabled={isSaving} className="flex items-center px-6 py-2.5 bg-blue-600 text-white font-semibold rounded-lg text-sm hover:bg-blue-700 transition shadow-sm disabled:opacity-50 cursor-pointer">
-              {isSaving ? 'Saving...' : <><Save className="w-4 h-4 mr-2" /> Save Changes</>}
+          <div className="flex items-center justify-end pt-2">
+            <button 
+              type="submit" 
+              disabled={isSaving} 
+              className="flex items-center px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs transition shadow-xs disabled:opacity-50 cursor-pointer"
+            >
+              {isSaving ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 mr-2 animate-spin" /> Saving...
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5 mr-2" /> Save Profile
+                </>
+              )}
             </button>
           </div>
 

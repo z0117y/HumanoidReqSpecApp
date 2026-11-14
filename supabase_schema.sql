@@ -120,9 +120,15 @@ ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
 
 -- Projects Policies
 DROP POLICY IF EXISTS "Allow authenticated users to read projects" ON public.projects;
-CREATE POLICY "Allow authenticated users to read projects" 
+DROP POLICY IF EXISTS "Read projects" ON public.projects;
+CREATE POLICY "Read projects" 
     ON public.projects FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (
+        auth.role() = 'authenticated' AND (
+            created_by = auth.uid() OR
+            project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid())
+        )
+    );
 
 DROP POLICY IF EXISTS "Allow members of project or creator to insert/update projects" ON public.projects;
 DROP POLICY IF EXISTS "Insert projects" ON public.projects;

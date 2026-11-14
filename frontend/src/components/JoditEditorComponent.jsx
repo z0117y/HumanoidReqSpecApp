@@ -3,13 +3,13 @@ import JoditEditor from 'jodit-react';
 import 'jodit/es5/jodit.min.css';
 import { useTheme } from '../context/ThemeContext';
 
-export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect }) {
+export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect, readOnly = false }) {
   const editor = useRef(null);
   const wrapperRef = useRef(null);
   const { isDark } = useTheme();
 
   const config = useMemo(() => ({
-    readonly: false,
+    readonly: readOnly,
     placeholder: placeholder || 'Start typing...',
     defaultMode: '1',
     statusbar: true,
@@ -43,9 +43,24 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
         const isInsideEditor = wrapperRef.current.contains(selection.anchorNode);
         if (isInsideEditor) {
           if (text) {
-            if (onTextSelect) onTextSelect(text);
-          } else {
-            if (onTextSelect) onTextSelect('');
+            let coords = null;
+            try {
+              if (selection.rangeCount > 0) {
+                const range = selection.getRangeAt(0);
+                const rect = range.getBoundingClientRect();
+                if (rect && (rect.width > 0 || rect.height > 0)) {
+                  coords = {
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                    left: rect.left,
+                    width: rect.width,
+                    height: rect.height
+                  };
+                }
+              }
+            } catch (e) {}
+            if (onTextSelect) onTextSelect(text, coords);
           }
         }
       }

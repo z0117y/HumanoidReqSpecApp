@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PenTool, Image as ImageIcon, Stamp, Trash2, Upload, CheckCircle2, X } from 'lucide-react';
 
-export default function SignatureModal({ isOpen, onClose, onSave, approverName, approverRole = 'Approver' }) {
+export default function SignatureModal({ isOpen, onClose, onSave, approverName }) {
   const [activeTab, setActiveTab] = useState('draw'); // 'draw' | 'upload-sig' | 'chop'
   const canvasRef = useRef(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -10,8 +10,6 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName, 
   // States
   const [signatureData, setSignatureData] = useState('');
   const [chopData, setChopData] = useState('');
-  const [companyName, setCompanyName] = useState('HTG ROBOTICS CORP');
-  const [chopType, setChopType] = useState('upload'); // 'upload' | 'generated'
 
   useEffect(() => {
     if (isOpen) {
@@ -95,67 +93,6 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName, 
     reader.readAsDataURL(file);
   };
 
-  // Generate Digital Company Chop Stamp
-  const generateDigitalChop = () => {
-    const c = document.createElement('canvas');
-    c.width = 240;
-    c.height = 240;
-    const ctx = c.getContext('2d');
-
-    // Outer circle
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = '#dc2626';
-    ctx.beginPath();
-    ctx.arc(120, 120, 110, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Inner circle
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(120, 120, 100, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Red Star in Center
-    ctx.fillStyle = '#dc2626';
-    ctx.font = '32px serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('★', 120, 95);
-
-    // Center approval text
-    ctx.font = 'bold 15px Arial, sans-serif';
-    ctx.fillText('OFFICIALLY', 120, 130);
-    ctx.fillText('APPROVED', 120, 150);
-
-    // Date
-    const today = new Date().toISOString().split('T')[0].replace(/-/g, '.');
-    ctx.font = 'bold 11px Arial, sans-serif';
-    ctx.fillText(today, 120, 172);
-
-    // Curved Text at Top
-    ctx.save();
-    ctx.translate(120, 120);
-    const text = companyName.toUpperCase();
-    const radius = 80;
-    const angleStep = Math.PI / (text.length + 3);
-    const startAngle = -Math.PI / 2 - ((text.length - 1) * angleStep) / 2;
-
-    for (let i = 0; i < text.length; i++) {
-      const charAngle = startAngle + i * angleStep;
-      ctx.save();
-      ctx.rotate(charAngle);
-      ctx.translate(0, -radius);
-      ctx.font = 'bold 13px Arial, sans-serif';
-      ctx.fillStyle = '#dc2626';
-      ctx.textAlign = 'center';
-      ctx.fillText(text[i], 0, 0);
-      ctx.restore();
-    }
-    ctx.restore();
-
-    setChopData(c.toDataURL());
-  };
-
   const handleSave = () => {
     if (!signatureData && !chopData && activeTab === 'draw' && canvasRef.current && hasDrawn) {
       const drawn = canvasRef.current.toDataURL();
@@ -195,7 +132,7 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName, 
               Sign Document &amp; Apply Official Chop
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Approver: <span className="font-semibold text-slate-700 dark:text-slate-200">{approverName || 'Approver'}</span> ({approverRole})
+              Approver: <span className="font-semibold text-slate-700 dark:text-slate-200">{approverName || 'Approver'}</span>
             </p>
           </div>
           <button 
@@ -325,97 +262,50 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName, 
           {/* TAB 3: Official Company Chop / Seal */}
           {activeTab === 'chop' && (
             <div className="space-y-3">
-              <div className="flex gap-2 mb-2">
-                <button
-                  type="button"
-                  onClick={() => setChopType('upload')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    chopType === 'upload' ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Upload Chop Image
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setChopType('generated'); generateDigitalChop(); }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    chopType === 'generated' ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  Generate Digital Company Seal
-                </button>
-              </div>
-
-              {chopType === 'upload' ? (
-                <div
-                  onPaste={(e) => {
-                    const items = e.clipboardData?.items;
-                    if (items) {
-                      for (let i = 0; i < items.length; i++) {
-                        if (items[i].type.includes('image')) {
-                          const file = items[i].getAsFile();
-                          handleChopUpload(file);
-                          break;
-                        }
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Upload official company stamp / red seal image (PNG / JPG / WebP):
+              </label>
+              <div
+                onPaste={(e) => {
+                  const items = e.clipboardData?.items;
+                  if (items) {
+                    for (let i = 0; i < items.length; i++) {
+                      if (items[i].type.includes('image')) {
+                        const file = items[i].getAsFile();
+                        handleChopUpload(file);
+                        break;
                       }
                     }
-                  }}
-                  tabIndex={0}
-                  className="border-2 border-dashed border-red-200 dark:border-red-900/50 hover:border-red-400 rounded-2xl p-6 text-center cursor-pointer transition bg-red-50/20 dark:bg-red-950/20"
-                >
-                  {chopData ? (
-                    <div className="space-y-2">
-                      <img src={chopData} alt="Company Chop Preview" className="max-h-28 mx-auto object-contain bg-white p-2 rounded-full border border-red-200 dark:border-red-900/50 shadow-xs" />
-                      <button
-                        type="button"
-                        onClick={() => setChopData('')}
-                        className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 underline font-semibold"
-                      >
-                        Remove Chop
-                      </button>
-                    </div>
-                  ) : (
-                    <label className="cursor-pointer block space-y-2">
-                      <Stamp className="w-8 h-8 text-red-500 mx-auto" />
-                      <div className="text-xs text-slate-700 dark:text-slate-200 font-bold">Upload official company stamp / red seal image</div>
-                      <div className="text-[10px] text-slate-400">Round seal, oval stamp, or department chop (PNG/JPG)</div>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleChopUpload(e.target.files?.[0])}
-                      />
-                    </label>
-                  )}
-                </div>
-              ) : (
-                <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 space-y-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Company / Organization Name on Seal:</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={companyName}
-                        onChange={(e) => setCompanyName(e.target.value)}
-                        placeholder="e.g. HTG ROBOTICS CORP"
-                        className="flex-1 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:border-red-500 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={generateDigitalChop}
-                        className="px-4 py-2 bg-red-600 text-white rounded-xl text-xs font-bold hover:bg-red-700 transition cursor-pointer"
-                      >
-                        Re-generate
-                      </button>
-                    </div>
+                  }
+                }}
+                tabIndex={0}
+                className="border-2 border-dashed border-red-200 dark:border-red-900/50 hover:border-red-400 rounded-2xl p-6 text-center cursor-pointer transition bg-red-50/20 dark:bg-red-950/20 focus:outline-red-500"
+              >
+                {chopData ? (
+                  <div className="space-y-2">
+                    <img src={chopData} alt="Company Chop Preview" className="max-h-28 mx-auto object-contain bg-white p-2 rounded-full border border-red-200 dark:border-red-900/50 shadow-xs" />
+                    <button
+                      type="button"
+                      onClick={() => setChopData('')}
+                      className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 underline font-semibold"
+                    >
+                      Remove Chop
+                    </button>
                   </div>
-                  {chopData && (
-                    <div className="text-center pt-2">
-                      <img src={chopData} alt="Digital Stamp" className="w-24 h-24 mx-auto object-contain" />
-                    </div>
-                  )}
-                </div>
-              )}
+                ) : (
+                  <label className="cursor-pointer block space-y-2">
+                    <Stamp className="w-8 h-8 text-red-500 mx-auto" />
+                    <div className="text-xs text-slate-700 dark:text-slate-200 font-bold">Click to upload company chop, or paste with Ctrl+V</div>
+                    <div className="text-[10px] text-slate-400">Round seal, oval stamp, or department chop (PNG/JPG)</div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => handleChopUpload(e.target.files?.[0])}
+                    />
+                  </label>
+                )}
+              </div>
             </div>
           )}
 
@@ -433,7 +323,6 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName, 
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 flex items-center justify-between min-h-[70px]">
               <div>
                 <div className="text-xs font-bold text-slate-800 dark:text-slate-100">{approverName || 'Approver'}</div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400">{approverRole}</div>
                 <div className="text-[9px] text-indigo-600 dark:text-indigo-400 font-mono mt-0.5">Date: {new Date().toISOString().split('T')[0]}</div>
               </div>
 
