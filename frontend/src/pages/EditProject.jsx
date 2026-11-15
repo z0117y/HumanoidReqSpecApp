@@ -4,11 +4,14 @@ import { User, Save, X, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
+import { isUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 
 export default function EditProject() {
   const navigate = useNavigate();
-  const { id } = useParams();
+  const { id: routeIdentifier } = useParams();
   const { user } = useAuth();
+  const [resolvedId, setResolvedId] = useState(() => isUuid(routeIdentifier) ? routeIdentifier : null);
+  const id = resolvedId || (isUuid(routeIdentifier) ? routeIdentifier : null);
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
   const [originalReqTypes, setOriginalReqTypes] = useState([]);
@@ -179,15 +182,12 @@ export default function EditProject() {
   useEffect(() => {
     const fetchProject = async () => {
       try {
-        const { data, error } = await supabase
-          .from('projects')
-          .select('*')
-          .eq('project_id', id)
-          .single();
+        const { data, error } = await resolveProjectByIdentifier(routeIdentifier, supabase);
 
         if (error) throw error;
 
         if (data) {
+          setResolvedId(data.project_id);
           setBasicInfo({
             projectName: data.project_name || '',
             acquirer: data.acquirer || '',
@@ -524,7 +524,16 @@ export default function EditProject() {
       }
 
       alert("Project changes saved!");
-      navigate(`/project/${id}`);
+      try {
+        const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
+        const updatedSlug = getProjectSlug(
+          { project_id: id, project_name: basicInfo.projectName, humanoid_name: basicInfo.robotName },
+          allProjects || []
+        );
+        navigate(`/project/${updatedSlug || id}`);
+      } catch (navErr) {
+        navigate(`/project/${id}`);
+      }
     } catch (err) {
       console.error('Error updating project:', err);
       alert('Failed to save project changes: ' + err.message);

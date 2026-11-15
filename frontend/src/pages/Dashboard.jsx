@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Plus, Users, Settings2, X, Search, Filter, RotateCcw, Shield, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
+import { getProjectSlug } from '../utils/slugUtils';
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -50,9 +51,11 @@ export default function Dashboard() {
         
         const hasCreator = p.project_members?.some(m => m.user_id === p.created_by);
         const memberCount = (p.project_members || []).length + (hasCreator ? 0 : 1);
+        const slug = getProjectSlug(p, userProjects);
 
         return {
           _id: p.project_id,
+          slug: slug,
           name: p.project_name,
           humanoidName: p.humanoid_name,
           status: p.status || 'Draft',
@@ -295,7 +298,7 @@ export default function Dashboard() {
                   <p className="text-sm text-slate-400 font-medium mt-1">{proj.humanoidName || 'No Humanoid Model'}</p>
                 </div>
                 {proj.role === 'Project Leader' ? (
-                  <Link to={`/edit-project/${proj._id}`} className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors" title="Edit Project">
+                  <Link to={`/edit-project/${proj.slug || proj._id}`} className="p-2 bg-slate-50 dark:bg-slate-800 text-slate-400 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors" title="Edit Project">
                     <Settings2 className="w-5 h-5" />
                   </Link>
                 ) : (
@@ -326,7 +329,7 @@ export default function Dashboard() {
                   <Users className="w-4 h-4 mr-2 text-slate-400" />
                   {proj.members} members
                 </div>
-                <Link to={`/project/${proj._id}`} className="text-indigo-600 dark:text-indigo-400 font-bold hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline flex items-center transition-colors">
+                <Link to={`/project/${proj.slug || proj._id}`} className="text-indigo-600 dark:text-indigo-400 font-bold hover:text-indigo-700 dark:hover:text-indigo-300 hover:underline flex items-center transition-colors">
                   Manage Workspace <span className="ml-1 opacity-0 group-hover:opacity-100 transform -translate-x-2 group-hover:translate-x-0 transition-all">→</span>
                 </Link>
               </div>

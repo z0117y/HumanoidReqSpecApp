@@ -28,6 +28,7 @@ import {
 } from '../utils/versionDiffEngine';
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
+import { isUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
 const BACKEND_URL = (
@@ -227,10 +228,12 @@ const getCategoryName = (cat) => {
 };
 
 export default function ProjectView() {
-  const { id } = useParams();
+  const { id: routeIdentifier } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const [resolvedId, setResolvedId] = useState(() => isUuid(routeIdentifier) ? routeIdentifier : null);
   const [project, setProject] = useState(null);
+  const id = project?.project_id || resolvedId || (isUuid(routeIdentifier) ? routeIdentifier : null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [projectLoadError, setProjectLoadError] = useState(null);
   const [activeTab, setActiveTab] = useState('Project Details');
@@ -539,9 +542,27 @@ export default function ProjectView() {
     const loadProjectData = async () => {
       let hasLoadedFromCache = false;
 
-      // 0. SWR Instant Hydration: load from sessionStorage cache immediately (0ms render!)
+      // 0. Resolve identifier (UUID or human-readable slug)
+      let currentProjectId = isUuid(routeIdentifier) ? routeIdentifier : null;
+      let initialProjData = null;
+
+      if (!currentProjectId) {
+        // Resolve slug to real project
+        const { data: resolvedProj, error: resolveErr } = await resolveProjectByIdentifier(routeIdentifier, supabase);
+        if (resolveErr || !resolvedProj) {
+          setProjectLoadError(`Project "${routeIdentifier}" not found. Please verify the URL or check your dashboard.`);
+          setLoadingProject(false);
+          return;
+        }
+        currentProjectId = resolvedProj.project_id;
+        initialProjData = resolvedProj;
+        setResolvedId(currentProjectId);
+      }
+
+      // 0b. SWR Instant Hydration: load from sessionStorage cache immediately (0ms render!)
       try {
-        const cachedRaw = sessionStorage.getItem(`project_ws_cache_${id}`);
+        const cachedRaw = sessionStorage.getItem(`project_ws_cache_${currentProjectId}`) || 
+                          sessionStorage.getItem(`project_ws_cache_${routeIdentifier}`);
         if (cachedRaw) {
           const cachedBundle = JSON.parse(cachedRaw);
           if (cachedBundle && cachedBundle.project && cachedBundle.projectBlocks) {
@@ -557,21 +578,45 @@ export default function ProjectView() {
       try {
         // 1. Unified Parallel Fetch: Query all 5 tables in parallel (HTTP/2 multiplexed)
         const [
-          { data: projData, error: projError },
+          projResult,
           { data: membersData, error: membersError },
           { data: dbSections },
           { data: dbReqs },
-          { data: dbSetup }
+          { data: dbSetup },
+          { data: allProjectsData }
         ] = await Promise.all([
-          supabase.from('projects').select('*').eq('project_id', id).single(),
-          supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', id),
-          supabase.from('document_sections').select('*').eq('project_id', id).order('section_id'),
-          supabase.from('requirements').select('*').eq('project_id', id),
-          supabase.from('document_setup').select('*').eq('project_id', id).order('created_at')
+          initialProjData 
+            ? Promise.resolve({ data: initialProjData, error: null }) 
+            : supabase.from('projects').select('*').eq('project_id', currentProjectId).single(),
+          supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', currentProjectId),
+          supabase.from('document_sections').select('*').eq('project_id', currentProjectId).order('section_id'),
+          supabase.from('requirements').select('*').eq('project_id', currentProjectId),
+          supabase.from('document_setup').select('*').eq('project_id', currentProjectId).order('created_at'),
+          supabase.from('projects').select('project_id, project_name, humanoid_name')
         ]);
+
+        const projData = projResult.data;
+        const projError = projResult.error;
 
         if (projError) throw projError;
         if (membersError) throw membersError;
+
+        if (!resolvedId) {
+          setResolvedId(projData.project_id);
+        }
+
+        // Canonical URL Sync: Update address bar to human-readable slug
+        try {
+          const canonicalSlug = getProjectSlug(projData, allProjectsData || [projData]);
+          if (canonicalSlug) {
+            const canonicalPath = `/project/${canonicalSlug}`;
+            if (window.location.pathname !== canonicalPath) {
+              window.history.replaceState(null, '', canonicalPath);
+            }
+          }
+        } catch (slugErr) {
+          console.debug('URL slug sync notice:', slugErr);
+        }
 
         // Fast resolution of creator profile (0ms if creator is user or already in membersData)
         let creatorProfile = null;
@@ -885,7 +930,8 @@ export default function ProjectView() {
 
         // Cache fresh bundle to sessionStorage for 0ms next load
         try {
-          sessionStorage.setItem(`project_ws_cache_${id}`, JSON.stringify(workspaceBundle));
+          if (currentProjectId) sessionStorage.setItem(`project_ws_cache_${currentProjectId}`, JSON.stringify(workspaceBundle));
+          if (routeIdentifier) sessionStorage.setItem(`project_ws_cache_${routeIdentifier}`, JSON.stringify(workspaceBundle));
         } catch (e) {}
 
       } catch (err) {
@@ -898,12 +944,12 @@ export default function ProjectView() {
       }
     };
 
-    if (id && user) {
+    if (routeIdentifier && user) {
       loadProjectData();
     } else if (!user) {
       setLoadingProject(false);
     }
-  }, [id, user]);
+  }, [routeIdentifier, user]);
 
   // Realtime Presence Channel (Approach 1: Section-Level Presence & Soft-Locking)
   useEffect(() => {

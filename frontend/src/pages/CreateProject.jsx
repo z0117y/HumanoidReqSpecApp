@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { blockTemplates } from '../templateSchema';
 import SignatureModal from '../components/SignatureModal';
+import { getProjectSlug } from '../utils/slugUtils';
 
 export default function CreateProject() {
   const navigate = useNavigate();
@@ -299,7 +300,13 @@ export default function CreateProject() {
       }
 
       alert("Project created successfully!");
-      navigate(`/project/${projectId}`);
+      try {
+        const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
+        const slug = getProjectSlug(projectData, allProjects || [projectData]);
+        navigate(`/project/${slug || projectId}`);
+      } catch (slugErr) {
+        navigate(`/project/${projectId}`);
+      }
     } catch (err) {
       console.error('Error creating project:', err);
       alert('Error creating project: ' + err.message);
