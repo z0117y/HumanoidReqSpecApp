@@ -6,7 +6,10 @@ import {
 } from 'lucide-react';
 import { useAIAudit } from '../context/AIAuditContext';
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+const BACKEND_URL = (
+  import.meta.env.VITE_BACKEND_URL || 
+  (import.meta.env.PROD ? 'https://humanoidreqspecapp.onrender.com' : 'http://localhost:5000')
+).replace(/\/+$/, '');
 
 // Helper to render inline markdown: bold (**...**), inline code (`...`), italics (*...*)
 function renderInlineMarkdown(str) {

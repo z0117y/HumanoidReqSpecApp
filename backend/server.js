@@ -8,6 +8,14 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 
+// Normalize double slashes in paths (e.g. //api/agent/chat-copilot -> /api/agent/chat-copilot)
+app.use((req, res, next) => {
+    if (req.url.startsWith('//')) {
+        req.url = req.url.replace(/^\/+/, '/');
+    }
+    next();
+});
+
 const PORT = process.env.PORT || 5000;
 
 // Health check / Root route

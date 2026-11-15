@@ -32,6 +32,7 @@ backend/scratch/
 *.pdf
 *.jp2
 extracted_diagrams/
+Example Report/
 
 # Logs
 logs/
