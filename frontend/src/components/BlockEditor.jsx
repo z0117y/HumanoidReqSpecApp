@@ -117,6 +117,7 @@ export default function BlockEditor({
   onOpenCommentsModal
 }) {
   const { user } = useAuth();
+  const currentUserDisplayName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Author';
   const { removeAuditResult } = useAIAudit();
   const editorContainerRef = useRef(null);
   const floatingToolbarRef = useRef(null);
@@ -422,24 +423,37 @@ export default function BlockEditor({
     handleUpdateBlock('requirements', newReqs);
   };
 
-  const generateNextId = (parentId, siblings) => {
-    if (siblings.length === 0) return `${parentId}.1`;
-    const lastId = siblings[siblings.length - 1].id;
-    const parts = lastId.split('.');
-    const lastNum = parseInt(parts[parts.length - 1], 10);
-    parts[parts.length - 1] = (lastNum + 1).toString();
-    return parts.join('.');
+  const generateNextId = (parentPrefix, existingItems) => {
+    if (!existingItems || existingItems.length === 0) {
+      return parentPrefix ? `${parentPrefix}.1` : '1';
+    }
+
+    let maxSuffix = 0;
+    existingItems.forEach(item => {
+      const parts = item.id.split('.');
+      const suffix = parseInt(parts[parts.length - 1], 10);
+      if (!isNaN(suffix) && suffix > maxSuffix) {
+        maxSuffix = suffix;
+      }
+    });
+
+    const nextSuffix = maxSuffix + 1;
+    return parentPrefix ? `${parentPrefix}.${nextSuffix}` : `${nextSuffix}`;
   };
 
   const handleAddSubBlock = () => {
+    if (!activeBlock) return;
     const parentDepth = activeBlock.id.split('.').length;
     if (parentDepth >= 4) {
-      alert("Maximum nesting depth reached.");
+      alert("Maximum nesting depth reached (Level 4).");
       return;
     }
 
-    const children = blocks.filter(b => b.id.startsWith(activeBlock.id + '.') && b.id.split('.').length === parentDepth + 1);
-    const newId = generateNextId(activeBlock.id, children);
+    const directChildren = blocks.filter(b => 
+      b.id.startsWith(activeBlock.id + '.') && 
+      b.id.split('.').length === parentDepth + 1
+    );
+    const newId = generateNextId(activeBlock.id, directChildren);
     
     const newBlock = {
       id: newId,
@@ -448,14 +462,22 @@ export default function BlockEditor({
       reqId: '',
       linkage: '',
       content: '',
+      requirements: [],
       createdBy: currentUserDisplayName,
       createdById: user?.id || null,
       createdAt: new Date().toISOString()
     };
 
-    const insertIndex = children.length > 0 
-      ? blocks.indexOf(children[children.length - 1]) + 1 
-      : activeBlockIndex + 1;
+    // Find the last descendant of activeBlock to insert after the entire subtree
+    let lastIndex = activeBlockIndex;
+    for (let i = activeBlockIndex + 1; i < blocks.length; i++) {
+      if (blocks[i].id.startsWith(activeBlock.id + '.')) {
+        lastIndex = i;
+      } else {
+        break;
+      }
+    }
+    const insertIndex = lastIndex + 1;
 
     const updated = [...blocks];
     updated.splice(insertIndex, 0, newBlock);
@@ -464,18 +486,22 @@ export default function BlockEditor({
   };
 
   const handleAddSiblingBlock = () => {
+    if (!activeBlock) return;
     const parts = activeBlock.id.split('.');
-    const parentId = parts.slice(0, -1).join('.');
     const depth = parts.length;
-    
+    const parentId = parts.slice(0, -1).join('.');
+
     let siblings = [];
-    if (depth === 2) { 
-        siblings = blocks.filter(b => b.id.split('.').length === 2);
+    if (depth === 1) {
+      siblings = blocks.filter(b => b.id.split('.').length === 1);
     } else {
-        siblings = blocks.filter(b => b.id.startsWith(parentId + '.') && b.id.split('.').length === depth);
+      siblings = blocks.filter(b => 
+        b.id.startsWith(parentId + '.') && 
+        b.id.split('.').length === depth
+      );
     }
 
-    const newId = generateNextId(depth === 2 ? parts[0] : parentId, siblings);
+    const newId = generateNextId(parentId, siblings);
     
     const newBlock = {
       id: newId,
@@ -484,12 +510,23 @@ export default function BlockEditor({
       reqId: '',
       linkage: '',
       content: '',
+      requirements: [],
       createdBy: currentUserDisplayName,
       createdById: user?.id || null,
       createdAt: new Date().toISOString()
     };
 
-    const insertIndex = blocks.indexOf(siblings[siblings.length - 1]) + 1;
+    // Find the last descendant of activeBlock to insert after the current block subtree
+    let lastIndex = activeBlockIndex;
+    for (let i = activeBlockIndex + 1; i < blocks.length; i++) {
+      if (blocks[i].id.startsWith(activeBlock.id + '.')) {
+        lastIndex = i;
+      } else {
+        break;
+      }
+    }
+    const insertIndex = lastIndex + 1;
+
     const updated = [...blocks];
     updated.splice(insertIndex, 0, newBlock);
     setBlocks(updated);
