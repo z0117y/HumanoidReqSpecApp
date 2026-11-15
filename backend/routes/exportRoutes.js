@@ -1229,10 +1229,28 @@ router.post('/pdf', async (req, res) => {
 </body>
 </html>`;
 
+        // Detect Chrome executable if installed on Linux / Cloud containers
+        const possibleChromePaths = [
+            process.env.PUPPETEER_EXECUTABLE_PATH,
+            '/usr/bin/google-chrome-stable',
+            '/usr/bin/google-chrome',
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser'
+        ].filter(Boolean);
+
+        let execPath = undefined;
+        for (const p of possibleChromePaths) {
+            if (fs.existsSync(p)) {
+                execPath = p;
+                break;
+            }
+        }
+
         // Launch Puppeteer to render and print PDF
         browser = await puppeteer.launch({
             headless: 'new',
-            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+            executablePath: execPath,
+            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
         });
 
         // Save latest export HTML for preview and auditing

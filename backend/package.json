@@ -22,6 +22,7 @@
     "seed:sec5": "node scripts/seed_section_5_system.js",
     "seed:software": "node scripts/seed_section_6_software.js",
     "seed:sec6": "node scripts/seed_section_6_software.js",
+    "postinstall": "npx puppeteer browsers install chrome",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
