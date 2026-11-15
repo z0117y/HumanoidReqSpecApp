@@ -499,11 +499,94 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     return { figures, tables };
 };
 
+// Detect Chrome executable if installed on Linux / Cloud containers
+const getExecutablePath = () => {
+    const possibleChromePaths = [
+        process.env.PUPPETEER_EXECUTABLE_PATH,
+        '/usr/bin/google-chrome-stable',
+        '/usr/bin/google-chrome',
+        '/usr/bin/chromium',
+        '/usr/bin/chromium-browser'
+    ].filter(Boolean);
+
+    for (const p of possibleChromePaths) {
+        if (fs.existsSync(p)) {
+            return p;
+        }
+    }
+    return undefined;
+};
+
+// High-Performance Chromium Process Pool / Warm Singleton
+let sharedBrowser = null;
+let browserLaunchPromise = null;
+
+async function getSharedBrowser() {
+    if (sharedBrowser && sharedBrowser.isConnected()) {
+        return sharedBrowser;
+    }
+    if (browserLaunchPromise) {
+        return browserLaunchPromise;
+    }
+
+    browserLaunchPromise = (async () => {
+        try {
+            const execPath = getExecutablePath();
+            const browser = await puppeteer.launch({
+                headless: 'new',
+                executablePath: execPath,
+                args: [
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-gpu',
+                    '--no-first-run',
+                    '--no-zygote',
+                    '--disable-extensions',
+                    '--disable-background-networking',
+                    '--disable-background-timer-throttling',
+                    '--disable-backgrounding-occluded-windows',
+                    '--disable-breakpad',
+                    '--disable-component-update',
+                    '--disable-domain-reliability',
+                    '--disable-sync',
+                    '--disable-translate',
+                    '--mute-audio'
+                ]
+            });
+
+            browser.on('disconnected', () => {
+                sharedBrowser = null;
+                browserLaunchPromise = null;
+            });
+
+            sharedBrowser = browser;
+            return browser;
+        } catch (err) {
+            sharedBrowser = null;
+            throw err;
+        } finally {
+            browserLaunchPromise = null;
+        }
+    })();
+
+    return browserLaunchPromise;
+}
+
+// Background warmup endpoint
+router.get('/warmup', async (req, res) => {
+    try {
+        getSharedBrowser().catch(e => console.warn('Browser warmup notice:', e.message));
+        res.json({ status: 'warmup_initiated' });
+    } catch (e) {
+        res.json({ status: 'idle' });
+    }
+});
+
 // =========================================================================
 // 1. PDF EXPORT ROUTE (PUPPETEER ENGINE MATCHING HTG SPECIFICATION)
 // =========================================================================
 router.post('/pdf', async (req, res) => {
-    let browser = null;
     try {
         const { 
             project, 
@@ -1229,72 +1312,62 @@ router.post('/pdf', async (req, res) => {
 </body>
 </html>`;
 
-        // Detect Chrome executable if installed on Linux / Cloud containers
-        const possibleChromePaths = [
-            process.env.PUPPETEER_EXECUTABLE_PATH,
-            '/usr/bin/google-chrome-stable',
-            '/usr/bin/google-chrome',
-            '/usr/bin/chromium',
-            '/usr/bin/chromium-browser'
-        ].filter(Boolean);
+        // Render and print PDF using shared warm browser
+        let browser;
+        let page = null;
+        try {
+            browser = await getSharedBrowser();
+            page = await browser.newPage();
+        } catch (browserErr) {
+            console.warn('Warm browser unavailable, launching fallback instance:', browserErr.message);
+            const execPath = getExecutablePath();
+            browser = await puppeteer.launch({
+                headless: 'new',
+                executablePath: execPath,
+                args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+            });
+            page = await browser.newPage();
+        }
 
-        let execPath = undefined;
-        for (const p of possibleChromePaths) {
-            if (fs.existsSync(p)) {
-                execPath = p;
-                break;
+        try {
+            // Save latest export HTML asynchronously (non-blocking)
+            fs.writeFile(path.resolve(__dirname, '../latest_export.html'), html, 'utf8', () => {});
+
+            // Fast DOM-ready wait instead of waiting for 500ms network silence
+            await page.setContent(html, { waitUntil: ['domcontentloaded', 'networkidle2'], timeout: 35000 });
+            await page.evaluate(() => document.fonts ? document.fonts.ready : true).catch(() => {});
+
+            const pdfBuffer = await page.pdf({
+                preferCSSPageSize: true,
+                format: 'A4',
+                printBackground: true,
+                margin: marginConfig.pdf,
+                displayHeaderFooter: true,
+                headerTemplate: `
+                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                    <span>${project.name || 'Humanoid Requirement Specification'} - Requirement Specification</span>
+                    <span>Version ${project.docVersion || 'v1.0'}</span>
+                  </div>
+                `,
+                footerTemplate: `
+                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-top: 1px solid #cbd5e1; padding-top: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                    <span>Confidential &amp; Proprietary</span>
+                    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+                  </div>
+                `
+            });
+
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `attachment; filename=${(project.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`);
+            res.send(pdfBuffer);
+        } finally {
+            if (page) {
+                await page.close().catch(() => {});
             }
         }
 
-        // Launch Puppeteer to render and print PDF
-        browser = await puppeteer.launch({
-            headless: 'new',
-            executablePath: execPath,
-            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
-        });
-
-        // Save latest export HTML for preview and auditing
-        try {
-            fs.writeFileSync(path.resolve(__dirname, '../latest_export.html'), html, 'utf8');
-        } catch (e) {
-            console.warn('Could not save latest_export.html:', e.message);
-        }
-
-        const page = await browser.newPage();
-        await page.setContent(html, { waitUntil: 'networkidle0', timeout: 45000 });
-
-        const pdfBuffer = await page.pdf({
-            preferCSSPageSize: true,
-            format: 'A4',
-            printBackground: true,
-            margin: marginConfig.pdf,
-            displayHeaderFooter: true,
-            headerTemplate: `
-              <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
-                <span>${project.name || 'Humanoid Requirement Specification'} - Requirement Specification</span>
-                <span>Version ${project.docVersion || 'v1.0'}</span>
-              </div>
-            `,
-            footerTemplate: `
-              <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-top: 1px solid #cbd5e1; padding-top: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
-                <span>Confidential &amp; Proprietary</span>
-                <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-              </div>
-            `
-        });
-
-        await browser.close();
-        browser = null;
-
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename=${(project.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`);
-        res.send(pdfBuffer);
-
     } catch (err) {
         console.error('Puppeteer PDF generation error:', err);
-        if (browser) {
-            try { await browser.close(); } catch(e) {}
-        }
         res.status(500).json({ error: 'Failed to generate PDF document: ' + err.message });
     }
 });

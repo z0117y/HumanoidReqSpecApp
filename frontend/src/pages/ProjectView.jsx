@@ -934,6 +934,11 @@ export default function ProjectView() {
           if (routeIdentifier) sessionStorage.setItem(`project_ws_cache_${routeIdentifier}`, JSON.stringify(workspaceBundle));
         } catch (e) {}
 
+        // Pre-warm export engine in background so Chromium process is hot when user clicks export
+        try {
+          fetch(`${BACKEND_URL}/api/exports/warmup`).catch(() => {});
+        } catch (e) {}
+
       } catch (err) {
         console.error('Error loading project details from database:', err);
         if (!hasLoadedFromCache) {
@@ -1136,16 +1141,35 @@ export default function ProjectView() {
     }
   };
 
+  // Helper to construct lean, stripped blocks for high-speed network transmission to backend export engine
+  const buildEnrichedExportBlocks = (blocksMap) => {
+    const result = {};
+    Object.keys(blocksMap || {}).forEach(k => {
+      result[k] = calculateDisplayNumbers(blocksMap[k] || []).map(b => ({
+        id: b.displayNumber || b.id,
+        origId: b.origId || b.id,
+        title: b.title || '',
+        content: b.content || b.htmlContent || '',
+        htmlContent: b.htmlContent || b.content || '',
+        disabled: Boolean(b.disabled),
+        requirements: (b.requirements || []).map(r => ({
+          reqId: r.reqId || '',
+          description: r.description || '',
+          priority: r.priority || '',
+          vv: r.vv || r.v_and_v || '',
+          linkage: r.linkage || '',
+          stakeholder: r.stakeholder || '',
+          category: r.category || ''
+        }))
+      }));
+    });
+    return result;
+  };
+
   const handleExportPdf = async () => {
     try {
       setExportingPdf(true);
-      const enrichedExportBlocks = {};
-      Object.keys(projectBlocks || {}).forEach(k => {
-        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
-          ...b,
-          id: b.displayNumber || b.id
-        }));
-      });
+      const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
 
       const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
         method: 'POST',
@@ -1161,10 +1185,10 @@ export default function ProjectView() {
             sectionsChanged: docMeta.sectionsChanged
           },
           projectBlocks: enrichedExportBlocks,
-          glossaryList,
-          acronymsList,
-          complianceList,
-          guidanceList,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
           revisionHistory,
           exportOptions,
           marginPreset: exportMarginPreset,
@@ -1199,13 +1223,7 @@ export default function ProjectView() {
   const handleExportDocx = async () => {
     try {
       setExportingDocx(true);
-      const enrichedExportBlocks = {};
-      Object.keys(projectBlocks || {}).forEach(k => {
-        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
-          ...b,
-          id: b.displayNumber || b.id
-        }));
-      });
+      const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
 
       const response = await fetch(`${BACKEND_URL}/api/exports/docx`, {
         method: 'POST',
@@ -1259,13 +1277,7 @@ export default function ProjectView() {
   const handlePrintPdf = async () => {
     try {
       setPrintingPdf(true);
-      const enrichedExportBlocks = {};
-      Object.keys(projectBlocks || {}).forEach(k => {
-        enrichedExportBlocks[k] = calculateDisplayNumbers(projectBlocks[k] || []).map(b => ({
-          ...b,
-          id: b.displayNumber || b.id
-        }));
-      });
+      const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
 
       const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
         method: 'POST',
