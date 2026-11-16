@@ -1772,7 +1772,18 @@ router.post('/docx', async (req, res) => {
             docxChopH = 60;
         }
 
-        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, InternalHyperlink } = docx;
+        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink } = docx;
+
+        // Generate unique incremental bookmark IDs so Word correctly indexes every bookmark for internal navigation
+        let docxBookmarkIdCounter = 1;
+        const createBookmark = (id, children) => {
+            const b = new Bookmark({ id, children });
+            const numericId = docxBookmarkIdCounter++;
+            b.start = new BookmarkStart(id, numericId);
+            b.end = new BookmarkEnd(numericId);
+            return b;
+        };
+
         // Filter out internal metadata keys (e.g. __SECTION_STATUS__, __DISABLED_SECTIONS__) from public tables
         const cleanComplianceList = (complianceList || []).filter(c => {
             const k = c?.standardId || c?.key || '';
@@ -1811,10 +1822,7 @@ router.post('/docx', async (req, res) => {
         prelimChildren.push(
             new Paragraph({
                 children: [
-                    new Bookmark({
-                        id: 'bm_sec_cover',
-                        children: [new TextRun({ text: coverDocTitle, bold: true, size: 36 })]
-                    })
+                    createBookmark('bm_sec_cover', [new TextRun({ text: coverDocTitle, bold: true, size: 36 })])
                 ],
                 heading: HeadingLevel.TITLE,
                 alignment: AlignmentType.CENTER,
@@ -1831,30 +1839,21 @@ router.post('/docx', async (req, res) => {
                 new Paragraph({
                     pageBreakBefore: true,
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1',
-                            children: [new TextRun("1. Project Details")]
-                        })
+                        createBookmark('bm_sec_1', [new TextRun("1. Project Details")])
                     ],
                     heading: HeadingLevel.HEADING_1,
                     spacing: { before: 400, after: 200 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_1',
-                            children: [new TextRun("1.1. Document Identification Details")]
-                        })
+                        createBookmark('bm_sec_1_1', [new TextRun("1.1. Document Identification Details")])
                     ],
                     heading: HeadingLevel.HEADING_2,
                     spacing: { before: 200, after: 200 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_1',
-                            children: [new TextRun({ text: "Table 1.1: Document Identification Details", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_1', [new TextRun({ text: "Table 1.1: Document Identification Details", italics: true })])
                     ],
                     spacing: { after: 100 }
                 })
@@ -1965,10 +1964,7 @@ router.post('/docx', async (req, res) => {
                 new Paragraph({ text: "Document Revision History", heading: HeadingLevel.HEADING_3, spacing: { before: 300, after: 150 } }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_2',
-                            children: [new TextRun({ text: "Table 1.2: Document Revision History", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_2', [new TextRun({ text: "Table 1.2: Document Revision History", italics: true })])
                     ],
                     spacing: { after: 100 }
                 })
@@ -2015,13 +2011,21 @@ router.post('/docx', async (req, res) => {
         prelimChildren.push(
             new Paragraph({
                 children: [
-                    new Bookmark({
-                        id: 'bm_sec_1_2',
-                        children: [new TextRun("1.2. Table of Contents")]
-                    })
+                    createBookmark('bm_sec_1_2', [new TextRun("1.2. Table of Contents")])
                 ],
                 heading: HeadingLevel.HEADING_2,
-                spacing: { before: 200, after: 150 }
+                spacing: { before: 200, after: 80 }
+            }),
+            new Paragraph({
+                children: [
+                    new TextRun({
+                        text: "(Tip: Hold Ctrl and click any title or page number below to jump directly to that section)",
+                        italics: true,
+                        size: 18,
+                        color: "64748B"
+                    })
+                ],
+                spacing: { after: 120 }
             })
         );
         const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
@@ -2036,7 +2040,7 @@ router.post('/docx', async (req, res) => {
                                     text: (item.depth > 1 ? '    '.repeat(item.depth - 1) : '') + item.title,
                                     bold: item.isMain,
                                     italics: !!item.isTable,
-                                    color: item.isTable ? "475569" : "1E293B"
+                                    color: item.isTable ? "3B82F6" : (item.isMain ? "0F172A" : "1E293B")
                                 })]
                             })
                         ],
@@ -2050,7 +2054,7 @@ router.post('/docx', async (req, res) => {
                         children: [
                             new InternalHyperlink({
                                 anchor: item.bookmark,
-                                children: [new TextRun({ text: item.page, bold: item.isMain, color: "1E293B" })]
+                                children: [new TextRun({ text: item.page, bold: item.isMain, color: "2563EB" })]
                             })
                         ], 
                         alignment: AlignmentType.RIGHT, 
@@ -2067,10 +2071,7 @@ router.post('/docx', async (req, res) => {
         prelimChildren.push(
             new Paragraph({
                 children: [
-                    new Bookmark({
-                        id: 'bm_sec_1_3',
-                        children: [new TextRun("1.3. List of Figures")]
-                    })
+                    createBookmark('bm_sec_1_3', [new TextRun("1.3. List of Figures")])
                 ],
                 heading: HeadingLevel.HEADING_2,
                 spacing: { before: 300, after: 150 }
@@ -2117,10 +2118,7 @@ router.post('/docx', async (req, res) => {
         prelimChildren.push(
             new Paragraph({
                 children: [
-                    new Bookmark({
-                        id: 'bm_sec_1_4',
-                        children: [new TextRun("1.4. List of Tables")]
-                    })
+                    createBookmark('bm_sec_1_4', [new TextRun("1.4. List of Tables")])
                 ],
                 heading: HeadingLevel.HEADING_2,
                 spacing: { before: 300, after: 150 }
@@ -2169,30 +2167,21 @@ router.post('/docx', async (req, res) => {
             prelimChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_5',
-                            children: [new TextRun("1.5. References")]
-                        })
+                        createBookmark('bm_sec_1_5', [new TextRun("1.5. References")])
                     ],
                     heading: HeadingLevel.HEADING_2,
                     spacing: { before: 200, after: 100 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_5_1',
-                            children: [new TextRun("1.5.1. Compliance Standards")]
-                        })
+                        createBookmark('bm_sec_1_5_1', [new TextRun("1.5.1. Compliance Standards")])
                     ],
                     heading: HeadingLevel.HEADING_3,
                     spacing: { before: 100, after: 100 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_5_1',
-                            children: [new TextRun({ text: "Table 1.5.1: Compliance Standards", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_5_1', [new TextRun({ text: "Table 1.5.1: Compliance Standards", italics: true })])
                     ],
                     spacing: { after: 60 }
                 })
@@ -2219,20 +2208,14 @@ router.post('/docx', async (req, res) => {
             prelimChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_5_2',
-                            children: [new TextRun("1.5.2. Guidance Documents")]
-                        })
+                        createBookmark('bm_sec_1_5_2', [new TextRun("1.5.2. Guidance Documents")])
                     ],
                     heading: HeadingLevel.HEADING_3,
                     spacing: { before: 200, after: 100 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_5_2',
-                            children: [new TextRun({ text: "Table 1.5.2: Guidance Documents", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_5_2', [new TextRun({ text: "Table 1.5.2: Guidance Documents", italics: true })])
                     ],
                     spacing: { after: 60 }
                 })
@@ -2260,20 +2243,14 @@ router.post('/docx', async (req, res) => {
             prelimChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_6',
-                            children: [new TextRun("1.6. Terms and Definitions")]
-                        })
+                        createBookmark('bm_sec_1_6', [new TextRun("1.6. Terms and Definitions")])
                     ],
                     heading: HeadingLevel.HEADING_2,
                     spacing: { before: 300, after: 100 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_6_1',
-                            children: [new TextRun({ text: "Table 1.6.1: Terms and Definitions", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_6_1', [new TextRun({ text: "Table 1.6.1: Terms and Definitions", italics: true })])
                     ],
                     spacing: { after: 60 }
                 })
@@ -2298,20 +2275,14 @@ router.post('/docx', async (req, res) => {
             prelimChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_1_7',
-                            children: [new TextRun("1.7. Acronyms and Abbreviations")]
-                        })
+                        createBookmark('bm_sec_1_7', [new TextRun("1.7. Acronyms and Abbreviations")])
                     ],
                     heading: HeadingLevel.HEADING_2,
                     spacing: { before: 300, after: 100 }
                 }),
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_1_7_1',
-                            children: [new TextRun({ text: "Table 1.7.1: Acronyms and Abbreviations", italics: true })]
-                        })
+                        createBookmark('bm_tab_1_7_1', [new TextRun({ text: "Table 1.7.1: Acronyms and Abbreviations", italics: true })])
                     ],
                     spacing: { after: 60 }
                 })
@@ -2341,10 +2312,7 @@ router.post('/docx', async (req, res) => {
             rtmChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_sec_2',
-                            children: [new TextRun("2. Requirement Traceability Matrix (RTM)")]
-                        })
+                        createBookmark('bm_sec_2', [new TextRun("2. Requirement Traceability Matrix (RTM)")])
                     ],
                     heading: HeadingLevel.HEADING_1,
                     spacing: { before: 200, after: 100 }
@@ -2408,10 +2376,7 @@ router.post('/docx', async (req, res) => {
             rtmChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: 'bm_tab_2_1',
-                            children: [new TextRun({ text: "Table 2.1: Requirements Traceability Matrix", italics: true })]
-                        })
+                        createBookmark('bm_tab_2_1', [new TextRun({ text: "Table 2.1: Requirements Traceability Matrix", italics: true })])
                     ],
                     spacing: { before: 150, after: 100 }
                 })
@@ -2505,10 +2470,7 @@ router.post('/docx', async (req, res) => {
             bodyChildren.push(
                 new Paragraph({
                     children: [
-                        new Bookmark({
-                            id: `bm_sec_${sec.num}`,
-                            children: [new TextRun(`${sec.num}. ${sec.title}`)]
-                        })
+                        createBookmark(`bm_sec_${sec.num}`, [new TextRun(`${sec.num}. ${sec.title}`)])
                     ],
                     heading: HeadingLevel.HEADING_1,
                     spacing: { before: 400, after: 200 }
@@ -2527,10 +2489,7 @@ router.post('/docx', async (req, res) => {
                 bodyChildren.push(
                     new Paragraph({
                         children: [
-                            new Bookmark({
-                                id: blockBm,
-                                children: [new TextRun(`${block.id} ${block.title}`)]
-                            })
+                            createBookmark(blockBm, [new TextRun(`${block.id} ${block.title}`)])
                         ],
                         heading: hLevel,
                         spacing: { before: 240, after: 120 }
