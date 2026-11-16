@@ -1166,18 +1166,40 @@ export default function ProjectView() {
     return result;
   };
 
+  // Resilient multi-tier export fetch with automatic local and cloud failover
+  const fetchExportApi = async (endpoint, payload) => {
+    const urls = [];
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      urls.push('http://localhost:5000' + endpoint);
+    }
+    if (BACKEND_URL) {
+      urls.push(`${BACKEND_URL}${endpoint}`);
+    }
+    urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
+
+    const candidates = Array.from(new Set(urls));
+    let lastErr = null;
+
+    for (const url of candidates) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (response.ok) return response;
+        const errJson = await response.json().catch(() => ({}));
+        lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
+  };
+
   const printDocumentDirectly = async (payload, title) => {
     try {
-      const response = await fetch(`${BACKEND_URL}/api/exports/html`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        throw new Error('Unable to compile document HTML for browser printing.');
-      }
-
+      const response = await fetchExportApi('/api/exports/html', payload);
       const html = await response.text();
       const printIframe = document.createElement('iframe');
       printIframe.style.position = 'fixed';
@@ -1210,8 +1232,8 @@ export default function ProjectView() {
         }
       }, 500);
     } catch (err) {
-      console.error('Print direct error:', err);
-      window.print();
+      console.error('Print preview error:', err);
+      alert('Unable to generate print preview: ' + err.message + '\n\nNote: Cloud server on free tier may take ~15 seconds to spin up on first request. Please try again.');
     }
   };
 
@@ -1242,35 +1264,23 @@ export default function ProjectView() {
 
       let downloaded = false;
       try {
-        const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        });
-
-        if (response.ok) {
-          const blob = await response.blob();
-          const url = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          window.URL.revokeObjectURL(url);
-          downloaded = true;
-        } else {
-          console.warn('Server-side PDF compilation failed, activating browser print-to-PDF engine.');
-        }
+        const response = await fetchExportApi('/api/exports/pdf', payload);
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        downloaded = true;
       } catch (serverErr) {
-        console.warn('Server-side PDF unreachable, activating browser print-to-PDF engine:', serverErr);
+        console.warn('Direct PDF failed, falling back to browser print engine:', serverErr);
       }
 
-      // If server could not produce PDF directly, activate high-fidelity browser print engine
       if (!downloaded) {
-        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
+        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec`);
       }
     } catch (err) {
       console.error('PDF export error:', err);
@@ -1284,51 +1294,40 @@ export default function ProjectView() {
     try {
       setExportingDocx(true);
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
-
-      const response = await fetch(`${BACKEND_URL}/api/exports/docx`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const payload = {
+        project: {
+          ...project,
+          dateWritten: docMeta.dateWritten,
+          dateReviewed: docMeta.dateReviewed,
+          docStatus: docMeta.docStatus,
+          sectionsChanged: docMeta.sectionsChanged
         },
-        body: JSON.stringify({
-          project: {
-            ...project,
-            dateWritten: docMeta.dateWritten,
-            dateReviewed: docMeta.dateReviewed,
-            docStatus: docMeta.docStatus,
-            sectionsChanged: docMeta.sectionsChanged
-          },
-          projectBlocks: enrichedExportBlocks,
-          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
-          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
-          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
-          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
-          revisionHistory,
-          exportOptions,
-          marginPreset: exportMarginPreset,
-          fontSize: exportFontSize,
-          fontFamily: exportFontFamily,
-          signatureScale: exportSignatureScale
-        }),
-      });
+        projectBlocks: enrichedExportBlocks,
+        glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+        acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+        complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+        guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+        revisionHistory,
+        exportOptions,
+        marginPreset: exportMarginPreset,
+        fontSize: exportFontSize,
+        fontFamily: exportFontFamily,
+        signatureScale: exportSignatureScale
+      };
 
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to compile DOCX document on server.');
-      }
-
+      const response = await fetchExportApi('/api/exports/docx', payload);
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.docx`;
+      a.download = `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
       console.error(err);
-      alert('DOCX Export Failed: ' + err.message);
+      alert('DOCX Export: ' + err.message + '\n\nIf the server is waking up, please wait a few seconds and click Export again.');
     } finally {
       setExportingDocx(false);
     }
