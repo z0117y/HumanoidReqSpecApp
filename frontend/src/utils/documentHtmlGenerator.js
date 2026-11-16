@@ -875,12 +875,11 @@ export const buildHtmlDocument = (data) => {
 <body>
 
   <!-- COVER PAGE (HTG Standard: Just the Title centered on Page 1) -->
-  <div class="cover-container" id="sec-cover" style="min-height: 82vh; max-height: 86vh; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 40px 20px; box-sizing: border-box; page-break-after: always; page-break-inside: avoid;">
+  <div class="cover-container" id="sec-cover" style="min-height: 70vh; max-height: 75vh; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 20px; box-sizing: border-box; page-break-after: always; break-after: page; page-break-inside: avoid;">
     <div class="cover-title" style="font-size: 24pt; font-weight: 800; color: #0f172a; margin: 0 auto; line-height: 1.4; text-transform: uppercase; letter-spacing: 0.8px; max-width: 750px;">
       ${getCoverDocTitle(project)}
     </div>
   </div>
-  <div class="page-break"></div>
 `;
 
         // 1. Project Details
@@ -901,7 +900,7 @@ export const buildHtmlDocument = (data) => {
             ];
 
             html += `
-  <h1 id="sec-1" style="page-break-before: always;">1. Project Details</h1>
+  <h1 id="sec-1">1. Project Details</h1>
   <h2 id="sec-1-1">1.1. Document Identification Details</h2>
   <div class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</div>
   <table>
