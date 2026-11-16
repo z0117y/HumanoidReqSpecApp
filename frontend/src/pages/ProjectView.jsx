@@ -1166,55 +1166,115 @@ export default function ProjectView() {
     return result;
   };
 
+  const printDocumentDirectly = async (payload, title) => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/exports/html`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response.ok) {
+        throw new Error('Unable to compile document HTML for browser printing.');
+      }
+
+      const html = await response.text();
+      const printIframe = document.createElement('iframe');
+      printIframe.style.position = 'fixed';
+      printIframe.style.right = '0';
+      printIframe.style.bottom = '0';
+      printIframe.style.width = '0';
+      printIframe.style.height = '0';
+      printIframe.style.border = '0';
+      document.body.appendChild(printIframe);
+
+      const iframeDoc = printIframe.contentWindow.document;
+      iframeDoc.open();
+      iframeDoc.write(html);
+      iframeDoc.close();
+
+      setTimeout(() => {
+        try {
+          printIframe.contentWindow.focus();
+          printIframe.contentWindow.print();
+        } catch (e) {
+          const printWindow = window.open('', '_blank');
+          if (printWindow) {
+            printWindow.document.write(html);
+            printWindow.document.close();
+            printWindow.focus();
+            printWindow.print();
+          }
+        } finally {
+          setTimeout(() => printIframe.remove(), 60000);
+        }
+      }, 500);
+    } catch (err) {
+      console.error('Print direct error:', err);
+      window.print();
+    }
+  };
+
   const handleExportPdf = async () => {
     try {
       setExportingPdf(true);
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
-
-      const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const payload = {
+        project: {
+          ...project,
+          dateWritten: docMeta.dateWritten,
+          dateReviewed: docMeta.dateReviewed,
+          docStatus: docMeta.docStatus,
+          sectionsChanged: docMeta.sectionsChanged
         },
-        body: JSON.stringify({
-          project: {
-            ...project,
-            dateWritten: docMeta.dateWritten,
-            dateReviewed: docMeta.dateReviewed,
-            docStatus: docMeta.docStatus,
-            sectionsChanged: docMeta.sectionsChanged
-          },
-          projectBlocks: enrichedExportBlocks,
-          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
-          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
-          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
-          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
-          revisionHistory,
-          exportOptions,
-          marginPreset: exportMarginPreset,
-          fontSize: exportFontSize,
-          fontFamily: exportFontFamily,
-          signatureScale: exportSignatureScale
-        }),
-      });
+        projectBlocks: enrichedExportBlocks,
+        glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+        acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+        complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+        guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+        revisionHistory,
+        exportOptions,
+        marginPreset: exportMarginPreset,
+        fontSize: exportFontSize,
+        fontFamily: exportFontFamily,
+        signatureScale: exportSignatureScale
+      };
 
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to compile PDF document on server.');
+      let downloaded = false;
+      try {
+        const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+
+        if (response.ok) {
+          const blob = await response.blob();
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.URL.revokeObjectURL(url);
+          downloaded = true;
+        } else {
+          console.warn('Server-side PDF compilation failed, activating browser print-to-PDF engine.');
+        }
+      } catch (serverErr) {
+        console.warn('Server-side PDF unreachable, activating browser print-to-PDF engine:', serverErr);
       }
 
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      // If server could not produce PDF directly, activate high-fidelity browser print engine
+      if (!downloaded) {
+        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
+      }
     } catch (err) {
       console.error('PDF export error:', err);
-      alert('PDF Export Failed: ' + err.message);
+      alert('PDF Export Notice: ' + err.message);
     } finally {
       setExportingPdf(false);
     }
@@ -1278,66 +1338,36 @@ export default function ProjectView() {
     try {
       setPrintingPdf(true);
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
-
-      const response = await fetch(`${BACKEND_URL}/api/exports/pdf`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const payload = {
+        project: {
+          ...project,
+          dateWritten: docMeta.dateWritten,
+          dateReviewed: docMeta.dateReviewed,
+          docStatus: docMeta.docStatus,
+          sectionsChanged: docMeta.sectionsChanged
         },
-        body: JSON.stringify({
-          project: {
-            ...project,
-            dateWritten: docMeta.dateWritten,
-            dateReviewed: docMeta.dateReviewed,
-            docStatus: docMeta.docStatus,
-            sectionsChanged: docMeta.sectionsChanged
-          },
-          projectBlocks: enrichedExportBlocks,
-          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
-          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
-          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
-          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
-          revisionHistory,
-          exportOptions,
-          marginPreset: exportMarginPreset,
-          fontSize: exportFontSize,
-          fontFamily: exportFontFamily,
-          signatureScale: exportSignatureScale
-        }),
-      });
-
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Failed to compile PDF for print preview.');
-      }
-
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      
-      const printIframe = document.createElement('iframe');
-      printIframe.style.position = 'fixed';
-      printIframe.style.right = '0';
-      printIframe.style.bottom = '0';
-      printIframe.style.width = '0';
-      printIframe.style.height = '0';
-      printIframe.style.border = '0';
-      printIframe.src = blobUrl;
-      document.body.appendChild(printIframe);
-      printIframe.onload = () => {
-        try {
-          printIframe.contentWindow.focus();
-          printIframe.contentWindow.print();
-        } catch (e) {
-          window.open(blobUrl, '_blank');
-        }
+        projectBlocks: enrichedExportBlocks,
+        glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+        acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+        complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+        guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+        revisionHistory,
+        exportOptions,
+        marginPreset: exportMarginPreset,
+        fontSize: exportFontSize,
+        fontFamily: exportFontFamily,
+        signatureScale: exportSignatureScale
       };
+
+      await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
     } catch (err) {
-      console.error('Print error:', err);
+      console.error('Print preview error:', err);
       window.print();
     } finally {
       setPrintingPdf(false);
     }
   };
+
 
   // Extract figures and tables for front matter lists
   const { extractedFigures, extractedTables } = useMemo(() => {

@@ -20,6 +20,8 @@ dist/
 dist-ssr/
 build/
 frontend/dist/
+.cache/
+**/.cache/
 
 # Test exports and generated documents
 exports/

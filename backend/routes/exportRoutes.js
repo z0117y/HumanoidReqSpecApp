@@ -5,6 +5,7 @@ const puppeteer = require('puppeteer');
 const cheerio = require('cheerio');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 let standardTableSkeletons = {};
 try {
@@ -499,23 +500,76 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     return { figures, tables };
 };
 
-// Detect Chrome executable if installed on Linux / Cloud containers
+// Detect Chrome executable across Local, Cloud containers (Render/Docker), and Linux
 const getExecutablePath = () => {
-    const possibleChromePaths = [
-        process.env.PUPPETEER_EXECUTABLE_PATH,
+    // 1. Explicit environment variable if specified
+    if (process.env.PUPPETEER_EXECUTABLE_PATH && fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)) {
+        return process.env.PUPPETEER_EXECUTABLE_PATH;
+    }
+
+    // 2. Puppeteer's native resolution mechanism
+    try {
+        if (typeof puppeteer.executablePath === 'function') {
+            const pptrDefault = puppeteer.executablePath();
+            if (pptrDefault && fs.existsSync(pptrDefault)) {
+                return pptrDefault;
+            }
+        }
+    } catch (e) {
+        // Continue to fallback search
+    }
+
+    // 3. Search local cached installations (Render persistent project directories)
+    const candidateDirs = [
+        path.join(__dirname, '..', '.cache', 'puppeteer'),
+        path.join(__dirname, '.cache', 'puppeteer'),
+        path.join(process.cwd(), '.cache', 'puppeteer'),
+        path.join(process.cwd(), 'backend', '.cache', 'puppeteer'),
+        '/opt/render/.cache/puppeteer',
+        path.join(os.homedir(), '.cache', 'puppeteer')
+    ];
+
+    for (const baseDir of candidateDirs) {
+        if (fs.existsSync(baseDir)) {
+            const findChrome = (dir, depth = 0) => {
+                if (depth > 6) return null;
+                try {
+                    const entries = fs.readdirSync(dir, { withFileTypes: true });
+                    for (const entry of entries) {
+                        const full = path.join(dir, entry.name);
+                        if (entry.isDirectory()) {
+                            const res = findChrome(full, depth + 1);
+                            if (res) return res;
+                        } else if (entry.name === 'chrome' || entry.name === 'chrome.exe' || entry.name === 'chromium') {
+                            return full;
+                        }
+                    }
+                } catch (e) {}
+                return null;
+            };
+            const bin = findChrome(baseDir);
+            if (bin && fs.existsSync(bin)) {
+                return bin;
+            }
+        }
+    }
+
+    // 4. Standard Linux system paths
+    const systemPaths = [
         '/usr/bin/google-chrome-stable',
         '/usr/bin/google-chrome',
         '/usr/bin/chromium',
         '/usr/bin/chromium-browser'
-    ].filter(Boolean);
-
-    for (const p of possibleChromePaths) {
+    ];
+    for (const p of systemPaths) {
         if (fs.existsSync(p)) {
             return p;
         }
     }
+
     return undefined;
 };
+
 
 // High-Performance Chromium Process Pool / Warm Singleton
 let sharedBrowser = null;
@@ -584,25 +638,24 @@ router.get('/warmup', async (req, res) => {
 });
 
 // =========================================================================
-// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE MATCHING HTG SPECIFICATION)
+// HTML DOCUMENT GENERATOR (Matches HTG Specification)
 // =========================================================================
-router.post('/pdf', async (req, res) => {
-    try {
-        const { 
-            project, 
-            projectBlocks, 
-            glossaryList, 
-            acronymsList, 
-            complianceList, 
-            guidanceList, 
-            revisionHistory, 
-            exportOptions,
-            marginPreset,
-            fontSize,
-            fontFamily,
-            signatureScale
-        } = req.body;
-        if (!project) return res.status(400).json({ error: 'Project data is required.' });
+const buildHtmlDocument = (data) => {
+    const { 
+        project, 
+        projectBlocks, 
+        glossaryList, 
+        acronymsList, 
+        complianceList, 
+        guidanceList, 
+        revisionHistory, 
+        exportOptions,
+        marginPreset,
+        fontSize,
+        fontFamily,
+        signatureScale
+    } = data;
+    if (!project) throw new Error('Project data is required.');
 
         const options = exportOptions || {
             details: true,
@@ -614,9 +667,9 @@ router.post('/pdf', async (req, res) => {
             SoftwareRS: true
         };
 
-        const marginConfig = getMarginConfig(marginPreset || req.body.pageSettings?.marginPreset);
-        const fontConfig = getFontFamilyConfig(fontFamily || req.body.pageSettings?.fontFamily);
-        const numFontSize = Number(fontSize || req.body.pageSettings?.fontSize) || 11;
+        const marginConfig = getMarginConfig(marginPreset || data.pageSettings?.marginPreset);
+        const fontConfig = getFontFamilyConfig(fontFamily || data.pageSettings?.fontFamily);
+        const numFontSize = Number(fontSize || data.pageSettings?.fontSize) || 11;
 
         // Dynamic signature & chop sizing (default: 'large')
         const sigScale = (signatureScale || 'large').toLowerCase();
@@ -1312,6 +1365,17 @@ router.post('/pdf', async (req, res) => {
 </body>
 </html>`;
 
+    return { html, project, marginConfig, fontConfig };
+};
+
+// =========================================================================
+// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE MATCHING HTG SPECIFICATION)
+// =========================================================================
+router.post('/pdf', async (req, res) => {
+    try {
+        if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
+        const { html, project, marginConfig, fontConfig } = buildHtmlDocument(req.body);
+
         // Render and print PDF using shared warm browser
         let browser;
         let page = null;
@@ -1324,7 +1388,14 @@ router.post('/pdf', async (req, res) => {
             browser = await puppeteer.launch({
                 headless: 'new',
                 executablePath: execPath,
-                args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
+                args: [
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-gpu',
+                    '--no-first-run',
+                    '--no-zygote'
+                ]
             });
             page = await browser.newPage();
         }
@@ -1372,6 +1443,22 @@ router.post('/pdf', async (req, res) => {
     }
 });
 
+// =========================================================================
+// HTML DOCUMENT EXPORT ROUTE (Native Print & Client-side PDF Engine)
+// =========================================================================
+router.post('/html', async (req, res) => {
+    try {
+        if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
+        const { html } = buildHtmlDocument(req.body);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(html);
+    } catch (err) {
+        console.error('HTML generation error:', err);
+        res.status(500).json({ error: 'Failed to generate document HTML: ' + err.message });
+    }
+});
+
+
 
 // =========================================================================
 // 2. UPGRADED DOCX EXPORT ROUTE (WORD SPECIFICATION WITH DIAGRAMS & TABLES)
@@ -1387,6 +1474,26 @@ const cellBorders = {
     bottom: thinBorder,
     left: thinBorder,
     right: thinBorder,
+};
+
+// Helper: Detect MIME image type for docx ImageRun ('png' | 'jpg' | 'gif' | 'bmp' | 'svg')
+// Prevents corrupted Word documents caused by missing content types in [Content_Types].xml
+const getImageType = (src, buffer) => {
+    if (typeof src === 'string') {
+        const lower = src.toLowerCase();
+        if (lower.startsWith('data:image/jpeg') || lower.startsWith('data:image/jpg') || lower.includes('.jpg') || lower.includes('.jpeg')) return 'jpg';
+        if (lower.startsWith('data:image/gif') || lower.includes('.gif')) return 'gif';
+        if (lower.startsWith('data:image/bmp') || lower.includes('.bmp')) return 'bmp';
+        if (lower.startsWith('data:image/svg') || lower.includes('.svg')) return 'svg';
+        if (lower.startsWith('data:image/png') || lower.includes('.png')) return 'png';
+    }
+    if (buffer && Buffer.isBuffer(buffer) && buffer.length >= 4) {
+        if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) return 'png';
+        if (buffer[0] === 0xFF && buffer[1] === 0xD8) return 'jpg';
+        if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) return 'gif';
+        if (buffer[0] === 0x42 && buffer[1] === 0x4D) return 'bmp';
+    }
+    return 'png';
 };
 
 // Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists)
@@ -1413,7 +1520,8 @@ const htmlToDocxElements = (htmlContent, docxLib) => {
                         children: [
                             new ImageRun({
                                 data: imgBuffer,
-                                transformation: { width: 460, height: 290 }
+                                transformation: { width: 460, height: 290 },
+                                type: getImageType(src, imgBuffer)
                             })
                         ],
                         spacing: { before: 200, after: 100 }
@@ -1438,11 +1546,13 @@ const htmlToDocxElements = (htmlContent, docxLib) => {
             if (src && src.startsWith('data:image/')) {
                 try {
                     const b64Data = src.split(',')[1];
+                    const imgBuffer = Buffer.from(b64Data, 'base64');
                     elements.push(new Paragraph({
                         children: [
                             new ImageRun({
-                                data: Buffer.from(b64Data, 'base64'),
-                                transformation: { width: 460, height: 290 }
+                                data: imgBuffer,
+                                transformation: { width: 460, height: 290 },
+                                type: getImageType(src, imgBuffer)
                             })
                         ],
                         spacing: { before: 200, after: 100 }
@@ -1455,6 +1565,7 @@ const htmlToDocxElements = (htmlContent, docxLib) => {
             }
             return;
         }
+
 
         // 2. Custom Tables
         if (tagName === 'table') {
@@ -1739,7 +1850,8 @@ router.post('/docx', async (req, res) => {
                         const b64 = a.signature.split(',')[1];
                         imgRuns.push(new ImageRun({
                             data: Buffer.from(b64, 'base64'),
-                            transformation: { width: docxSigW, height: docxSigH }
+                            transformation: { width: docxSigW, height: docxSigH },
+                            type: getImageType(a.signature)
                         }));
                     } catch (e) {
                         imgRuns.push(new TextRun({ text: "(Signed)", italics: true }));
@@ -1754,7 +1866,8 @@ router.post('/docx', async (req, res) => {
                         imgRuns.push(new TextRun({ text: "    " }));
                         imgRuns.push(new ImageRun({
                             data: Buffer.from(chopB64, 'base64'),
-                            transformation: { width: docxChopW, height: docxChopH }
+                            transformation: { width: docxChopW, height: docxChopH },
+                            type: getImageType(a.chop)
                         }));
                     } catch (e) {
                         // ignore chop error
