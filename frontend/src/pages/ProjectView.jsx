@@ -1175,9 +1175,12 @@ export default function ProjectView() {
     }
     // 1. Same-origin proxy via Vercel Edge rewrite (Zero CORS, zero ad-blocker blocks)
     urls.push(endpoint);
-    // 2. Direct Render Cloud backend
-    urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
-    if (BACKEND_URL && !BACKEND_URL.includes('onrender.com')) {
+
+    // 2. Direct Render Cloud backend fallback (only if not on Vercel to avoid preflight CORS noise)
+    if (!window.location.hostname.includes('vercel.app')) {
+      urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
+    }
+    if (BACKEND_URL && !BACKEND_URL.includes('onrender.com') && !BACKEND_URL.includes('vercel.app')) {
       urls.push(`${BACKEND_URL}${endpoint}`);
     }
 
@@ -1199,9 +1202,9 @@ export default function ProjectView() {
           lastErr = err;
         }
       }
-      // If initial attempt failed, wait 2 seconds for cloud free tier spin-up before retrying
+      // If initial attempt failed, wait 2.5 seconds for cloud free tier spin-up before retrying
       if (attempt < maxAttempts) {
-        await new Promise(r => setTimeout(r, 2000));
+        await new Promise(r => setTimeout(r, 2500));
       }
     }
     throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
@@ -1294,7 +1297,7 @@ export default function ProjectView() {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec.pdf`;
+        a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.pdf`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1305,7 +1308,7 @@ export default function ProjectView() {
       }
 
       if (!downloaded) {
-        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec`);
+        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
       }
     } catch (err) {
       console.error('PDF export error:', err);
@@ -1345,7 +1348,7 @@ export default function ProjectView() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(project?.name || 'document').replace(/\\s+/g, '_')}_ReqSpec.docx`;
+      a.download = `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();

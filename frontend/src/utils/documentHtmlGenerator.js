@@ -1,5 +1,18 @@
 // Auto-generated client-side high-fidelity HTML specification generator
 // Provides 0ms instantaneous Print Preview and zero-failure fallback
+// Universal browser/client safe DOM parser helper (zero external dependencies)
+const parseHtmlDoc = (htmlString) => {
+    if (typeof DOMParser !== 'undefined') {
+        try {
+            const parser = new DOMParser();
+            return parser.parseFromString(htmlString || '', 'text/html');
+        } catch (e) {
+            return null;
+        }
+    }
+    return null;
+};
+
 // Helper: Microsoft Word Standard Margin Presets
 const getMarginConfig = (preset) => {
     switch ((preset || '').toLowerCase()) {
@@ -73,31 +86,42 @@ const getFontFamilyConfig = (font) => {
 };
 
 // Helper to parse approvers list for DOCX & PDF output
-const parseApprovers = (approversStr) => {
-    if (!approversStr) return [];
-    try {
-        const parsed = JSON.parse(approversStr);
-        if (Array.isArray(parsed)) {
-            return parsed.map(a => ({
-                name: a.name || 'Approver',
-                role: a.role || 'Approver',
-                signature: a.signature || 'Pending',
-                chop: a.chop || null,
-                signedAt: a.signedAt || ''
-            }));
-        }
-    } catch (e) {
-        // Plain text fallback
-        return (approversStr || "").split(', ').map(str => {
-            const match = str.match(/(.*?)\s*\((.*)\)/);
-            if (match) {
-                return {
-                    name: match[1].trim(),
-                    signature: match[2].trim()
-                };
+const parseApprovers = (approvers) => {
+    if (!approvers) return [];
+    if (Array.isArray(approvers)) {
+        return approvers.map(a => ({
+            name: a?.name || (typeof a === 'string' ? a : 'Approver'),
+            role: a?.role || 'Approver',
+            signature: a?.signature || 'Pending',
+            chop: a?.chop || null,
+            signedAt: a?.signedAt || ''
+        }));
+    }
+    if (typeof approvers === 'string') {
+        try {
+            const parsed = JSON.parse(approvers);
+            if (Array.isArray(parsed)) {
+                return parsed.map(a => ({
+                    name: a?.name || (typeof a === 'string' ? a : 'Approver'),
+                    role: a?.role || 'Approver',
+                    signature: a?.signature || 'Pending',
+                    chop: a?.chop || null,
+                    signedAt: a?.signedAt || ''
+                }));
             }
-            return { name: str.trim(), signature: 'Pending' };
-        });
+        } catch (e) {
+            // Plain text fallback
+            return approvers.split(', ').map(str => {
+                const match = str.match(/(.*?)\s*\((.*)\)/);
+                if (match) {
+                    return {
+                        name: match[1].trim(),
+                        signature: match[2].trim()
+                    };
+                }
+                return { name: str.trim(), signature: 'Pending' };
+            });
+        }
     }
     return [];
 };
@@ -370,13 +394,21 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
             // Include any custom or predefined standard tables under this section in the Table of Contents
             const blockTables = [];
             if (b.content && b.content.includes('<table')) {
-                const $ = cheerio.load(b.content);
-                $('table').each((tIdx, tbl) => {
-                    const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
-                                $(tbl).attr('data-caption') || `Table in ${b.title}`;
-                    const num = $(tbl).attr('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
-                    blockTables.push({ num, title: cap });
-                });
+                try {
+                    const doc = parseHtmlDoc(b.content);
+                    if (doc) {
+                        const tblEls = doc.querySelectorAll('table');
+                        tblEls.forEach((tbl, tIdx) => {
+                            const capEl = tbl.querySelector('caption');
+                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const cap = capText || tbl.getAttribute('data-caption') || `Table in ${b.title}`;
+                            const num = tbl.getAttribute('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
+                            blockTables.push({ num, title: cap });
+                        });
+                    }
+                } catch (e) {
+                    console.warn('DOM parse error for block tables:', e);
+                }
             }
             if (blockTables.length === 0 && standardTableSkeletons[b.id]) {
                 const skel = standardTableSkeletons[b.id];
@@ -437,36 +469,46 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
             // Check HTML content for <figure> and <img>
             let foundTbl = false;
             if (b.content) {
-                const $ = cheerio.load(b.content);
-                $('figure').each((idx, fig) => {
-                    const figNum = $(fig).attr('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
-                    const caption = $(fig).find('figcaption').text().replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() || $(fig).attr('data-caption') || 'Diagram';
-                    const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                    figures.push({ num: figNum, title: caption, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
-                });
+                try {
+                    const doc = parseHtmlDoc(b.content);
+                    if (doc) {
+                        const figEls = doc.querySelectorAll('figure');
+                        figEls.forEach((fig, idx) => {
+                            const figNum = fig.getAttribute('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
+                            const capEl = fig.querySelector('figcaption');
+                            const capText = capEl ? capEl.textContent.replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const caption = capText || fig.getAttribute('data-caption') || 'Diagram';
+                            const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                            const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                            figures.push({ num: figNum, title: caption, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                        });
 
-                // Catch standalone <img> tags not inside <figure>
-                $('img').each((idx, img) => {
-                    if ($(img).closest('figure').length === 0) {
-                        const alt = $(img).attr('alt') || $(img).attr('title') || 'Diagram / Image';
-                        const figNum = `Figure ${b.id}.${figures.length + 1}`;
-                        const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                        const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                        figures.push({ num: figNum, title: alt, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                        const imgEls = doc.querySelectorAll('img');
+                        imgEls.forEach((img) => {
+                            if (!img.closest('figure')) {
+                                const alt = img.getAttribute('alt') || img.getAttribute('title') || 'Diagram / Image';
+                                const figNum = `Figure ${b.id}.${figures.length + 1}`;
+                                const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                                const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                                figures.push({ num: figNum, title: alt, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                            }
+                        });
+
+                        const tblEls = doc.querySelectorAll('table');
+                        tblEls.forEach((tbl, idx) => {
+                            foundTbl = true;
+                            const capEl = tbl.querySelector('caption');
+                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const caption = capText || tbl.getAttribute('data-caption') || `Table in ${b.title}`;
+                            const tblNum = tbl.getAttribute('data-table-num') || `Table ${b.id}.${idx + 1}`;
+                            const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                            const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
+                            tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+                        });
                     }
-                });
-
-                // Check for custom tables inside content
-                $('table').each((idx, tbl) => {
-                    foundTbl = true;
-                    const caption = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
-                                    $(tbl).attr('data-caption') || `Table in ${b.title}`;
-                    const tblNum = $(tbl).attr('data-table-num') || `Table ${b.id}.${idx + 1}`;
-                    const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                    tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
-                });
+                } catch (e) {
+                    console.warn('DOM parse error for figures and tables:', e);
+                }
             }
 
             // If no table inside content, check standard skeleton
@@ -838,6 +880,7 @@ export const buildHtmlDocument = (data) => {
       ${getCoverDocTitle(project)}
     </div>
   </div>
+  <div class="page-break"></div>
 `;
 
         // 1. Project Details
@@ -858,7 +901,7 @@ export const buildHtmlDocument = (data) => {
             ];
 
             html += `
-  <h1 id="sec-1">1. Project Details</h1>
+  <h1 id="sec-1" style="page-break-before: always;">1. Project Details</h1>
   <h2 id="sec-1-1">1.1. Document Identification Details</h2>
   <div class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</div>
   <table>
@@ -1144,25 +1187,30 @@ export const buildHtmlDocument = (data) => {
         const injectAnchorsIntoContent = (content, blockId) => {
             if (!content) return '';
             try {
-                const $ = cheerio.load(content, null, false);
-                $('figure').each((idx, fig) => {
-                    const figNum = $(fig).attr('data-figure-num') || `Figure ${blockId}.${idx + 1}`;
+                const doc = parseHtmlDoc(content);
+                if (!doc || !doc.body) return content;
+
+                doc.querySelectorAll('figure').forEach((fig, idx) => {
+                    const figNum = fig.getAttribute('data-figure-num') || `Figure ${blockId}.${idx + 1}`;
                     const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    $(fig).attr('id', `fig-${figSlug}`);
+                    fig.setAttribute('id', `fig-${figSlug}`);
                 });
-                $('img').each((idx, img) => {
-                    if ($(img).closest('figure').length === 0) {
+
+                doc.querySelectorAll('img').forEach((img, idx) => {
+                    if (!img.closest('figure')) {
                         const figNum = `Figure ${blockId}.${idx + 1}`;
                         const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                        $(img).attr('id', `fig-${figSlug}`);
+                        img.setAttribute('id', `fig-${figSlug}`);
                     }
                 });
-                $('table').each((idx, tbl) => {
+
+                doc.querySelectorAll('table').forEach((tbl, idx) => {
                     const tblNum = `Table ${blockId}.${idx + 1}`;
                     const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    $(tbl).attr('id', `tab-${tblSlug}`);
+                    tbl.setAttribute('id', `tab-${tblSlug}`);
                 });
-                return $.html();
+
+                return doc.body.innerHTML;
             } catch (e) {
                 return content;
             }

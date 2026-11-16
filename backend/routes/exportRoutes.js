@@ -87,31 +87,42 @@ const getFontFamilyConfig = (font) => {
 };
 
 // Helper to parse approvers list for DOCX & PDF output
-const parseApprovers = (approversStr) => {
-    if (!approversStr) return [];
-    try {
-        const parsed = JSON.parse(approversStr);
-        if (Array.isArray(parsed)) {
-            return parsed.map(a => ({
-                name: a.name || 'Approver',
-                role: a.role || 'Approver',
-                signature: a.signature || 'Pending',
-                chop: a.chop || null,
-                signedAt: a.signedAt || ''
-            }));
-        }
-    } catch (e) {
-        // Plain text fallback
-        return (approversStr || "").split(', ').map(str => {
-            const match = str.match(/(.*?)\s*\((.*)\)/);
-            if (match) {
-                return {
-                    name: match[1].trim(),
-                    signature: match[2].trim()
-                };
+const parseApprovers = (approvers) => {
+    if (!approvers) return [];
+    if (Array.isArray(approvers)) {
+        return approvers.map(a => ({
+            name: a?.name || (typeof a === 'string' ? a : 'Approver'),
+            role: a?.role || 'Approver',
+            signature: a?.signature || 'Pending',
+            chop: a?.chop || null,
+            signedAt: a?.signedAt || ''
+        }));
+    }
+    if (typeof approvers === 'string') {
+        try {
+            const parsed = JSON.parse(approvers);
+            if (Array.isArray(parsed)) {
+                return parsed.map(a => ({
+                    name: a?.name || (typeof a === 'string' ? a : 'Approver'),
+                    role: a?.role || 'Approver',
+                    signature: a?.signature || 'Pending',
+                    chop: a?.chop || null,
+                    signedAt: a?.signedAt || ''
+                }));
             }
-            return { name: str.trim(), signature: 'Pending' };
-        });
+        } catch (e) {
+            // Plain text fallback
+            return approvers.split(', ').map(str => {
+                const match = str.match(/(.*?)\s*\((.*)\)/);
+                if (match) {
+                    return {
+                        name: match[1].trim(),
+                        signature: match[2].trim()
+                    };
+                }
+                return { name: str.trim(), signature: 'Pending' };
+            });
+        }
     }
     return [];
 };
@@ -992,6 +1003,7 @@ const buildHtmlDocument = (data) => {
       ${getCoverDocTitle(project)}
     </div>
   </div>
+  <div class="page-break"></div>
 `;
 
         // 1. Project Details
@@ -1012,7 +1024,7 @@ const buildHtmlDocument = (data) => {
             ];
 
             html += `
-  <h1 id="sec-1">1. Project Details</h1>
+  <h1 id="sec-1" style="page-break-before: always;">1. Project Details</h1>
   <h2 id="sec-1-1">1.1. Document Identification Details</h2>
   <div class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</div>
   <table>
@@ -1809,13 +1821,16 @@ router.post('/docx', async (req, res) => {
                 alignment: AlignmentType.CENTER,
                 spacing: { before: 4500, after: 1200 }
             }),
-            new PageBreak()
+            new Paragraph({
+                children: [new PageBreak()]
+            })
         );
 
-        // 2. Section 1: Project Details Header
+        // 2. Section 1: Project Details Header (Guaranteed on Page 2)
         if (options.details) {
             prelimChildren.push(
                 new Paragraph({
+                    pageBreakBefore: true,
                     children: [
                         new Bookmark({
                             id: 'bm_sec_1',
@@ -1991,7 +2006,7 @@ router.post('/docx', async (req, res) => {
             }));
 
             prelimChildren.push(new Table({ rows: [revHeader, ...revRows], width: { size: 100, type: WidthType.PERCENTAGE } }));
-            prelimChildren.push(new PageBreak());
+            prelimChildren.push(new Paragraph({ children: [new PageBreak()] }));
         }
 
         // Section 1.2 Table of Contents & 1.3 List of Figures & 1.4 List of Tables
@@ -2148,7 +2163,7 @@ router.post('/docx', async (req, res) => {
         } else {
             prelimChildren.push(new Paragraph({ text: "No tables defined in this document.", spacing: { after: 60 } }));
         }
-        prelimChildren.push(new PageBreak());
+        prelimChildren.push(new Paragraph({ children: [new PageBreak()] }));
 
         // 1.5 - 1.7 References & Glossary
         if (options.glossary) {
@@ -2534,7 +2549,7 @@ router.post('/docx', async (req, res) => {
                 // Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section.
             });
 
-            bodyChildren.push(new PageBreak());
+            bodyChildren.push(new Paragraph({ children: [new PageBreak()] }));
         });
 
         // Assemble Multi-Section Document: Section 1 Portrait, Section 2 Landscape (RTM), Section 3 Portrait (Body)
