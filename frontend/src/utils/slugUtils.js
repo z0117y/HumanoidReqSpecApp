@@ -105,28 +105,47 @@ export async function resolveProjectByIdentifier(identifier, supabaseClient) {
 
     const cleanLower = clean.toLowerCase();
 
-    // Check exact computed unique slug match
+    // 1. Exact computed unique slug match
     const matchedBySlug = allProjects.find(p => getProjectSlug(p, allProjects) === cleanLower);
     if (matchedBySlug) return { data: matchedBySlug, error: null };
 
-    // Check base project_name slug match
+    // 2. Base project_name slug match (e.g. /project/humanoid-tourist-guide)
     const matchedByName = allProjects.filter(p => toSlug(p.project_name) === cleanLower);
-    if (matchedByName.length === 1) return { data: matchedByName[0], error: null };
+    if (matchedByName.length >= 1) {
+      return { data: matchedByName[0], error: null };
+    }
 
-    // Check humanoid_name slug match (e.g. /project/htg)
+    // 3. Humanoid name slug match (e.g. /project/htg or /project/guidebot-v1)
     const matchedByHumanoid = allProjects.filter(p => toSlug(p.humanoid_name) === cleanLower);
-    if (matchedByHumanoid.length === 1) return { data: matchedByHumanoid[0], error: null };
+    if (matchedByHumanoid.length >= 1) {
+      return { data: matchedByHumanoid[0], error: null };
+    }
 
-    // Check decoded title match (in case URL contains spaces or encoding)
-    const decoded = decodeURIComponent(clean).toLowerCase();
+    // 4. Prefix or containment match (e.g. "humanoid-tourist-guide" matching "humanoid-tourist-guide-guidebot-v1")
+    const matchedByPrefix = allProjects.find(p => {
+      const pSlug = getProjectSlug(p, allProjects);
+      const baseSlug = toSlug(p.project_name);
+      return pSlug.startsWith(cleanLower) || cleanLower.startsWith(pSlug) ||
+             baseSlug.startsWith(cleanLower) || cleanLower.startsWith(baseSlug);
+    });
+    if (matchedByPrefix) return { data: matchedByPrefix, error: null };
+
+    // 5. Decoded title match (in case URL contains spaces or encoding)
+    const decoded = decodeURIComponent(clean).toLowerCase().replace(/[\-_]/g, ' ');
     const matchedByDecoded = allProjects.filter(p => (p.project_name || '').toLowerCase() === decoded);
     if (matchedByDecoded.length >= 1) return { data: matchedByDecoded[0], error: null };
 
-    // Check partial UUID prefix match (e.g. first 8 characters)
-    const matchedByPrefix = allProjects.find(p => p.project_id.toLowerCase().startsWith(cleanLower));
-    if (matchedByPrefix) return { data: matchedByPrefix, error: null };
+    // 6. Partial UUID prefix match (e.g. first 8 characters)
+    const matchedByUuidPrefix = allProjects.find(p => (p.project_id || '').toLowerCase().startsWith(cleanLower));
+    if (matchedByUuidPrefix) return { data: matchedByUuidPrefix, error: null };
+
+    // 7. If the user only has 1 project in their account, fallback to it
+    if (allProjects.length === 1) {
+      return { data: allProjects[0], error: null };
+    }
 
     return { data: null, error: new Error(`Project "${identifier}" not found`) };
+
   } catch (err) {
     return { data: null, error: err };
   }
