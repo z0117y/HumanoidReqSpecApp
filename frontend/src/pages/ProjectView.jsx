@@ -957,6 +957,35 @@ export default function ProjectView() {
     }
   }, [routeIdentifier, user]);
 
+  // Proactive Export Engine Pre-warming & Background Keep-Alive (Prevents Render spin-down)
+  useEffect(() => {
+    const pingWarmup = () => {
+      const targets = [
+        'https://humanoidreqspecapp.onrender.com/api/exports/warmup',
+        '/api/exports/warmup'
+      ];
+      if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+        targets.unshift('http://localhost:5000/api/exports/warmup');
+      }
+      targets.forEach(t => fetch(t).catch(() => {}));
+    };
+
+    // Warmup immediately when user opens project
+    pingWarmup();
+
+    // Heartbeat every 4 minutes so Render container stays warm while user is actively working
+    const keepAliveTimer = setInterval(pingWarmup, 4 * 60 * 1000);
+    return () => clearInterval(keepAliveTimer);
+  }, []);
+
+  // Pre-warm export engine whenever user switches to the Export tab
+  useEffect(() => {
+    if (activeTab === 'Generate Document') {
+      fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
+      fetch('/api/exports/warmup').catch(() => {});
+    }
+  }, [activeTab]);
+
   // Realtime Presence Channel (Approach 1: Section-Level Presence & Soft-Locking)
   useEffect(() => {
     if (!id || !user) return;
@@ -1167,19 +1196,18 @@ export default function ProjectView() {
     return result;
   };
 
-  // Resilient multi-tier export fetch with automatic retry and server spin-up patience
-  const fetchExportApi = async (endpoint, payload, maxAttempts = 3) => {
+  // High-performance multi-tier export fetch with direct cloud backend, edge fallback, and spin-up patience
+  const fetchExportApi = async (endpoint, payload, maxAttempts = 2) => {
     const urls = [];
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       urls.push('http://localhost:5000' + endpoint);
     }
-    // 1. Same-origin proxy via Vercel Edge rewrite (Zero CORS, zero ad-blocker blocks)
+    // 1. Direct Render Cloud backend (Fastest: ~400ms for DOCX, ~2.5s for PDF vs 9s via Vercel proxy)
+    urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
+
+    // 2. Same-origin proxy via Vercel Edge rewrite (Reliable fallback if direct Render has network or firewall delay)
     urls.push(endpoint);
 
-    // 2. Direct Render Cloud backend fallback (only if not on Vercel to avoid preflight CORS noise)
-    if (!window.location.hostname.includes('vercel.app')) {
-      urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
-    }
     if (BACKEND_URL && !BACKEND_URL.includes('onrender.com') && !BACKEND_URL.includes('vercel.app')) {
       urls.push(`${BACKEND_URL}${endpoint}`);
     }
@@ -1190,11 +1218,19 @@ export default function ProjectView() {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       for (const url of candidates) {
         try {
+          const controller = new AbortController();
+          // 15 seconds for direct attempt; 35s if container is cold-booting
+          const timeoutMs = attempt === 1 ? 15000 : 35000;
+          const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
           const response = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
+            signal: controller.signal
           });
+          clearTimeout(timeoutId);
+
           if (response.ok) return response;
           const errJson = await response.json().catch(() => ({}));
           lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
@@ -1202,9 +1238,9 @@ export default function ProjectView() {
           lastErr = err;
         }
       }
-      // If initial attempt failed, wait 2.5 seconds for cloud free tier spin-up before retrying
+      // If initial attempt failed, wait 1.5 seconds for cloud server spin-up before retrying
       if (attempt < maxAttempts) {
-        await new Promise(r => setTimeout(r, 2500));
+        await new Promise(r => setTimeout(r, 1500));
       }
     }
     throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
@@ -3002,6 +3038,12 @@ export default function ProjectView() {
             key={tab.id}
             id={`tab-btn-${tab.label.replace(/\s+/g, '-').toLowerCase()}`}
             onClick={() => setActiveTab(tab.id)}
+            onMouseEnter={() => {
+              if (tab.id === 'Generate Document') {
+                fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
+                fetch('/api/exports/warmup').catch(() => {});
+              }
+            }}
             className={`
               whitespace-nowrap px-5 py-2.5 rounded-xl font-semibold text-sm transition-all duration-200 cursor-pointer
               ${activeTab === tab.id 
@@ -4442,6 +4484,10 @@ export default function ProjectView() {
                   </div>
                   <button 
                     onClick={handleExportPdf}
+                    onMouseEnter={() => {
+                      fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
+                      fetch('/api/exports/warmup').catch(() => {});
+                    }}
                     disabled={exportingPdf}
                     className={`w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingPdf ? 'opacity-75 cursor-wait' : ''}`}
                   >
@@ -4468,6 +4514,10 @@ export default function ProjectView() {
                   </div>
                   <button 
                     onClick={handleExportDocx}
+                    onMouseEnter={() => {
+                      fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
+                      fetch('/api/exports/warmup').catch(() => {});
+                    }}
                     disabled={exportingDocx}
                     className={`w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingDocx ? 'opacity-75 cursor-wait' : ''}`}
                   >
@@ -4494,6 +4544,10 @@ export default function ProjectView() {
                   </div>
                   <button 
                     onClick={handlePrintPdf}
+                    onMouseEnter={() => {
+                      fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
+                      fetch('/api/exports/warmup').catch(() => {});
+                    }}
                     disabled={printingPdf}
                     className={`w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${printingPdf ? 'opacity-75 cursor-wait' : ''}`}
                   >

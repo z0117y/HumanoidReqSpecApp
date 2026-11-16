@@ -616,7 +616,10 @@ async function getSharedBrowser() {
                     '--disable-domain-reliability',
                     '--disable-sync',
                     '--disable-translate',
-                    '--mute-audio'
+                    '--mute-audio',
+                    '--disable-features=IsolateOrigins,site-per-process',
+                    '--disable-web-security',
+                    '--disable-software-rasterizer'
                 ]
             });
 
@@ -638,15 +641,18 @@ async function getSharedBrowser() {
     return browserLaunchPromise;
 }
 
-// Background warmup endpoint
-router.get('/warmup', async (req, res) => {
+// Background warmup endpoint (Supports GET, POST, HEAD)
+const handleWarmup = async (req, res) => {
     try {
         getSharedBrowser().catch(e => console.warn('Browser warmup notice:', e.message));
-        res.json({ status: 'warmup_initiated' });
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.json({ status: 'warmup_initiated', timestamp: Date.now() });
     } catch (e) {
         res.json({ status: 'idle' });
     }
-});
+};
+router.get('/warmup', handleWarmup);
+router.post('/warmup', handleWarmup);
 
 // =========================================================================
 // HTML DOCUMENT GENERATOR (Matches HTG Specification)
@@ -1418,16 +1424,17 @@ router.post('/pdf', async (req, res) => {
             // Fast DOM-ready wait instead of waiting for network idle timeouts
             await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 25000 });
             await page.evaluate(async () => {
-                const imgs = Array.from(document.images || []);
-                await Promise.all(imgs.map(img => {
-                    if (img.complete) return;
-                    return new Promise(res => {
+                const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
+                if (pendingImgs.length > 0) {
+                    await Promise.all(pendingImgs.map(img => new Promise(res => {
                         img.onload = res;
                         img.onerror = res;
-                        setTimeout(res, 300);
-                    });
-                }));
-                if (document.fonts) await document.fonts.ready;
+                        setTimeout(res, 200);
+                    })));
+                }
+                if (document.fonts && document.fonts.status !== 'loaded') {
+                    await document.fonts.ready;
+                }
             }).catch(() => {});
 
             const pdfBuffer = await page.pdf({
