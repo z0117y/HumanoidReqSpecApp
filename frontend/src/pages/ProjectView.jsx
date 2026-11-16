@@ -29,6 +29,7 @@ import {
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
+import { buildHtmlDocument } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
 const BACKEND_URL = (
@@ -1172,10 +1173,13 @@ export default function ProjectView() {
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       urls.push('http://localhost:5000' + endpoint);
     }
-    if (BACKEND_URL) {
+    // 1. Same-origin proxy via Vercel Edge rewrite (Zero CORS, zero ad-blocker blocks)
+    urls.push(endpoint);
+    // 2. Direct Render Cloud backend
+    urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
+    if (BACKEND_URL && !BACKEND_URL.includes('onrender.com')) {
       urls.push(`${BACKEND_URL}${endpoint}`);
     }
-    urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
 
     const candidates = Array.from(new Set(urls));
     let lastErr = null;
@@ -1205,8 +1209,23 @@ export default function ProjectView() {
 
   const printDocumentDirectly = async (payload, title) => {
     try {
-      const response = await fetchExportApi('/api/exports/html', payload);
-      const html = await response.text();
+      let html = null;
+      // 1. Instant client-side compile (0ms, 100% reliable, zero network dependency)
+      try {
+        const compiled = buildHtmlDocument(payload);
+        if (compiled && compiled.html) {
+          html = compiled.html;
+        }
+      } catch (clientErr) {
+        console.warn('Client HTML compilation notice, trying server:', clientErr);
+      }
+
+      // 2. Fallback to server compile if client compilation was unavailable
+      if (!html) {
+        const response = await fetchExportApi('/api/exports/html', payload);
+        html = await response.text();
+      }
+
       const printIframe = document.createElement('iframe');
       printIframe.style.position = 'fixed';
       printIframe.style.right = '0';
@@ -1239,7 +1258,7 @@ export default function ProjectView() {
       }, 500);
     } catch (err) {
       console.error('Print preview error:', err);
-      alert('Unable to generate print preview: ' + err.message + '\n\nNote: Cloud server on free tier may take ~15 seconds to spin up on first request. Please try again.');
+      alert('Unable to generate print preview: ' + err.message);
     }
   };
 
