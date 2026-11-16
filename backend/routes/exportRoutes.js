@@ -1772,7 +1772,7 @@ router.post('/docx', async (req, res) => {
             docxChopH = 60;
         }
 
-        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink } = docx;
+        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, TableOfContents } = docx;
 
         // Generate unique incremental bookmark IDs so Word correctly indexes every bookmark for internal navigation
         let docxBookmarkIdCounter = 1;
@@ -2014,58 +2014,26 @@ router.post('/docx', async (req, res) => {
                     createBookmark('bm_sec_1_2', [new TextRun("1.2. Table of Contents")])
                 ],
                 heading: HeadingLevel.HEADING_2,
-                spacing: { before: 200, after: 80 }
-            }),
-            new Paragraph({
-                children: [
-                    new TextRun({
-                        text: "(Tip: Hold Ctrl and click any title or page number below to jump directly to that section)",
-                        italics: true,
-                        size: 18,
-                        color: "64748B"
-                    })
-                ],
-                spacing: { after: 120 }
+                spacing: { before: 200, after: 150 }
             })
         );
+
         const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
-        const tocRows = docxTocItems.map(item => new TableRow({
-            children: [
-                new TableCell({
-                    children: [new Paragraph({ 
-                        children: [
-                            new InternalHyperlink({
-                                anchor: item.bookmark,
-                                children: [new TextRun({ 
-                                    text: (item.depth > 1 ? '    '.repeat(item.depth - 1) : '') + item.title,
-                                    bold: item.isMain,
-                                    italics: !!item.isTable,
-                                    color: item.isTable ? "3B82F6" : (item.isMain ? "0F172A" : "1E293B")
-                                })]
-                            })
-                        ],
-                        spacing: { after: 25 } 
-                    })],
-                    width: { size: 85, type: WidthType.PERCENTAGE },
-                    borders: noCellBorders
-                }),
-                new TableCell({
-                    children: [new Paragraph({ 
-                        children: [
-                            new InternalHyperlink({
-                                anchor: item.bookmark,
-                                children: [new TextRun({ text: item.page, bold: item.isMain, color: "2563EB" })]
-                            })
-                        ], 
-                        alignment: AlignmentType.RIGHT, 
-                        spacing: { after: 25 } 
-                    })],
-                    width: { size: 15, type: WidthType.PERCENTAGE },
-                    borders: noCellBorders
-                })
-            ]
+
+        const tocCachedEntries = docxTocItems.map(item => ({
+            title: item.title,
+            page: item.page,
+            level: Math.min(Math.max(item.depth || 1, 1), 5),
+            href: item.bookmark
         }));
-        prelimChildren.push(new Table({ rows: tocRows, width: { size: 100, type: WidthType.PERCENTAGE } }));
+
+        const docxToc = new TableOfContents("Table of Contents", {
+            hyperlink: true,
+            headingStyleRange: "1-5",
+            cachedEntries: tocCachedEntries
+        });
+
+        prelimChildren.push(docxToc);
 
         // 1.3 List of Figures
         prelimChildren.push(
@@ -2606,6 +2574,9 @@ router.post('/docx', async (req, res) => {
                         }
                     }
                 }
+            },
+            features: {
+                updateFields: true
             },
             sections: docSections
         });
