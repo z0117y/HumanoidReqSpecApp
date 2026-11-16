@@ -1404,9 +1404,20 @@ router.post('/pdf', async (req, res) => {
             // Save latest export HTML asynchronously (non-blocking)
             fs.writeFile(path.resolve(__dirname, '../latest_export.html'), html, 'utf8', () => {});
 
-            // Fast DOM-ready wait instead of waiting for 500ms network silence
-            await page.setContent(html, { waitUntil: ['domcontentloaded', 'networkidle2'], timeout: 35000 });
-            await page.evaluate(() => document.fonts ? document.fonts.ready : true).catch(() => {});
+            // Fast DOM-ready wait instead of waiting for network idle timeouts
+            await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 25000 });
+            await page.evaluate(async () => {
+                const imgs = Array.from(document.images || []);
+                await Promise.all(imgs.map(img => {
+                    if (img.complete) return;
+                    return new Promise(res => {
+                        img.onload = res;
+                        img.onerror = res;
+                        setTimeout(res, 300);
+                    });
+                }));
+                if (document.fonts) await document.fonts.ready;
+            }).catch(() => {});
 
             const pdfBuffer = await page.pdf({
                 preferCSSPageSize: true,
