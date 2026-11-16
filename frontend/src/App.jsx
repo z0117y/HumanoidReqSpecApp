@@ -244,7 +244,9 @@ function App() {
                   <MainLayout><Feedback /></MainLayout>
                 </ProtectedRoute>
               } />
+              <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
+
             </Router>
           </AIAuditProvider>
         </AuthProvider>
