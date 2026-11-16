@@ -1166,8 +1166,8 @@ export default function ProjectView() {
     return result;
   };
 
-  // Resilient multi-tier export fetch with automatic local and cloud failover
-  const fetchExportApi = async (endpoint, payload) => {
+  // Resilient multi-tier export fetch with automatic retry and server spin-up patience
+  const fetchExportApi = async (endpoint, payload, maxAttempts = 3) => {
     const urls = [];
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       urls.push('http://localhost:5000' + endpoint);
@@ -1180,18 +1180,24 @@ export default function ProjectView() {
     const candidates = Array.from(new Set(urls));
     let lastErr = null;
 
-    for (const url of candidates) {
-      try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (response.ok) return response;
-        const errJson = await response.json().catch(() => ({}));
-        lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
-      } catch (err) {
-        lastErr = err;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      for (const url of candidates) {
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (response.ok) return response;
+          const errJson = await response.json().catch(() => ({}));
+          lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      // If initial attempt failed, wait 2 seconds for cloud free tier spin-up before retrying
+      if (attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, 2000));
       }
     }
     throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
