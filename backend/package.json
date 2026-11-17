@@ -4,9 +4,9 @@
   "description": "",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=256 server.js",
     "dev": "node --watch server.js",
-    "server": "node server.js",
+    "server": "node --max-old-space-size=256 server.js",
     "demo:seed": "node scripts/seed_htg_demo.js",
     "seed:demo": "node scripts/seed_htg_demo.js",
     "seed:all": "node scripts/seed_htg_demo.js",

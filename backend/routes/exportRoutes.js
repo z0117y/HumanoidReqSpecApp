@@ -582,11 +582,33 @@ const getExecutablePath = () => {
 };
 
 
-// High-Performance Chromium Process Pool / Warm Singleton
+// High-Performance Chromium Process Pool with Automatic Idle Eviction (Memory-Safe for 512MB environments)
 let sharedBrowser = null;
 let browserLaunchPromise = null;
+let browserIdleTimer = null;
+const BROWSER_IDLE_TIMEOUT_MS = 45000; // Automatically close Chromium after 45s of inactivity to reclaim ~300MB RAM
+
+function resetBrowserIdleTimer() {
+    if (browserIdleTimer) {
+        clearTimeout(browserIdleTimer);
+    }
+    browserIdleTimer = setTimeout(async () => {
+        if (sharedBrowser) {
+            try {
+                console.log('Reclaiming memory: Closing idle Chromium process pool.');
+                await sharedBrowser.close();
+            } catch (e) {}
+            sharedBrowser = null;
+            browserLaunchPromise = null;
+            if (global.gc) {
+                try { global.gc(); } catch (e) {}
+            }
+        }
+    }, BROWSER_IDLE_TIMEOUT_MS);
+}
 
 async function getSharedBrowser() {
+    resetBrowserIdleTimer();
     if (sharedBrowser && sharedBrowser.isConnected()) {
         return sharedBrowser;
     }
@@ -617,6 +639,8 @@ async function getSharedBrowser() {
                     '--disable-sync',
                     '--disable-translate',
                     '--mute-audio',
+                    '--renderer-process-limit=1',
+                    '--js-flags="--max-old-space-size=128"',
                     '--disable-features=IsolateOrigins,site-per-process',
                     '--disable-web-security',
                     '--disable-software-rasterizer'
@@ -629,6 +653,7 @@ async function getSharedBrowser() {
             });
 
             sharedBrowser = browser;
+            resetBrowserIdleTimer();
             return browser;
         } catch (err) {
             sharedBrowser = null;
@@ -641,18 +666,33 @@ async function getSharedBrowser() {
     return browserLaunchPromise;
 }
 
-// Background warmup endpoint (Supports GET, POST, HEAD)
+// Memory-safe background warmup endpoint (Keeps Express instance warm with ~35MB RAM, NO Chromium overhead)
 const handleWarmup = async (req, res) => {
-    try {
-        getSharedBrowser().catch(e => console.warn('Browser warmup notice:', e.message));
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        res.json({ status: 'warmup_initiated', timestamp: Date.now() });
-    } catch (e) {
-        res.json({ status: 'idle' });
-    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const mem = process.memoryUsage();
+    res.json({ 
+        status: 'warm', 
+        server: 'online', 
+        timestamp: Date.now(),
+        memoryRssMb: Math.round(mem.rss / 1024 / 1024)
+    });
 };
 router.get('/warmup', handleWarmup);
 router.post('/warmup', handleWarmup);
+
+// Service health and memory usage inspection route
+router.get('/health', (req, res) => {
+    const mem = process.memoryUsage();
+    res.json({
+        status: 'healthy',
+        memory: {
+            rss: `${Math.round(mem.rss / 1024 / 1024)} MB`,
+            heapTotal: `${Math.round(mem.heapTotal / 1024 / 1024)} MB`,
+            heapUsed: `${Math.round(mem.heapUsed / 1024 / 1024)} MB`
+        },
+        browserActive: !!sharedBrowser
+    });
+});
 
 // =========================================================================
 // HTML DOCUMENT GENERATOR (Matches HTG Specification)
@@ -1463,6 +1503,10 @@ router.post('/pdf', async (req, res) => {
         } finally {
             if (page) {
                 await page.close().catch(() => {});
+            }
+            resetBrowserIdleTimer();
+            if (global.gc) {
+                try { global.gc(); } catch (e) {}
             }
         }
 
