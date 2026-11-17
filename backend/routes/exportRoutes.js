@@ -314,7 +314,7 @@ const getCoverDocTitle = (project) => {
 };
 
 // Build complete hierarchical Table of Contents items with Clickable Navigation Anchors
-const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null) => {
+const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null) => {
     const items = [];
 
     // Cover Page (Page 1) matching HTG Standard
@@ -392,9 +392,11 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                 bookmark: `bm_sec_${bIdStr.replace(/\./g, '_')}`
             });
 
-            // Include any custom or predefined standard tables under this section in the Table of Contents
-            const blockTables = [];
-            if (b.content && b.content.includes('<table')) {
+            // Fast Table linking: Reuse pre-extracted tables list to skip redundant Cheerio parsing
+            let blockTables = [];
+            if (preExtractedTables && Array.isArray(preExtractedTables)) {
+                blockTables = preExtractedTables.filter(t => t.sectionId === b.id);
+            } else if (b.content && b.content.includes('<table')) {
                 const $ = cheerio.load(b.content);
                 $('table').each((tIdx, tbl) => {
                     const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
@@ -459,9 +461,9 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
         
         blocks.forEach(b => {
-            // Check HTML content for <figure> and <img>
             let foundTbl = false;
-            if (b.content) {
+            // FAST PATH: Only run Cheerio if the content actually contains HTML markup for figures, images, or tables!
+            if (b.content && (b.content.includes('<figure') || b.content.includes('<img') || b.content.includes('<table'))) {
                 const $ = cheerio.load(b.content);
                 $('figure').each((idx, fig) => {
                     const figNum = $(fig).attr('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
@@ -1143,7 +1145,7 @@ const buildHtmlDocument = (data) => {
         }
 
         // 1.2 Table of Contents, 1.3 List of Figures, 1.4 List of Tables
-        const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
+        const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables);
 
         html += `
   <div class="page-break"></div>
@@ -1354,6 +1356,10 @@ const buildHtmlDocument = (data) => {
         // Helper to inject anchor IDs into HTML content (figures, tables, images)
         const injectAnchorsIntoContent = (content, blockId) => {
             if (!content) return '';
+            // FAST PATH: If block has no figure, image, or table, skip Cheerio completely!
+            if (!content.includes('<figure') && !content.includes('<img') && !content.includes('<table')) {
+                return content;
+            }
             try {
                 const $ = cheerio.load(content, null, false);
                 $('figure').each((idx, fig) => {
@@ -1675,7 +1681,7 @@ const htmlToDocxElements = (htmlContent, docxLib) => {
                             });
                         } else {
                             const rawHtml = $cell.html() || '';
-                            const lines = rawHtml.split(/<br\s*[\/]?>/i).map(l => $(`<div>${l}</div>`).text().trim()).filter(Boolean);
+                            const lines = rawHtml.split(/<br\s*[\/]?>/i).map(l => l.replace(/<[^>]*>/g, '').trim()).filter(Boolean);
                             if (lines.length > 1) {
                                 lines.forEach(line => {
                                     cellParagraphs.push(new Paragraph({
@@ -2069,7 +2075,7 @@ router.post('/docx', async (req, res) => {
             })
         );
 
-        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project);
+        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables);
 
         const tocCachedEntries = docxTocItems.map(item => ({
             title: item.title,
