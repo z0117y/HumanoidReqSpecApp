@@ -1219,8 +1219,8 @@ export default function ProjectView() {
       for (const url of candidates) {
         try {
           const controller = new AbortController();
-          // 15 seconds for direct attempt; 35s if container is cold-booting
-          const timeoutMs = attempt === 1 ? 15000 : 35000;
+          // Allow up to 65 seconds for massive 80+ page specifications to compile and stream
+          const timeoutMs = 65000;
           const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
           const response = await fetch(url, {
@@ -4472,32 +4472,36 @@ export default function ProjectView() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* PDF Card */}
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
+                {/* Instant PDF Card (Recommended for large specs) */}
+                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border-2 border-emerald-400 dark:border-emerald-500 transition-all shadow-xs flex flex-col justify-between space-y-4 group relative overflow-hidden">
+                  <div className="absolute top-2.5 right-2.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-700">
+                    ⚡ 0s Instant
+                  </div>
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-rose-950/60 text-red-600 dark:text-rose-400 border border-red-100 dark:border-rose-800/80 flex items-center justify-center">
-                      <FileText className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800/80 flex items-center justify-center">
+                      <Printer className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">PDF Specification</div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">Instant PDF / Print</div>
+                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Recommended for 80+ pg specs</div>
                     </div>
                   </div>
                   <button 
-                    onClick={handleExportPdf}
+                    onClick={handlePrintPdf}
                     onMouseEnter={() => {
                       fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
                       fetch('/api/exports/warmup').catch(() => {});
                     }}
-                    disabled={exportingPdf}
-                    className={`w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingPdf ? 'opacity-75 cursor-wait' : ''}`}
+                    disabled={printingPdf}
+                    className={`w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${printingPdf ? 'opacity-75 cursor-wait' : ''}`}
                   >
-                    {exportingPdf ? (
+                    {printingPdf ? (
                       <>
                         <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent"></div>
-                        Generating PDF...
+                        Opening Dialog...
                       </>
                     ) : (
-                      <>Download PDF Document</>
+                      <>⚡ Open Instant PDF / Print (0s)</>
                     )}
                   </button>
                 </div>
@@ -4510,6 +4514,7 @@ export default function ProjectView() {
                     </div>
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-white">Word Document</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">With Native Table of Contents</div>
                     </div>
                   </div>
                   <button 
@@ -4532,32 +4537,33 @@ export default function ProjectView() {
                   </button>
                 </div>
 
-                {/* Quick Print Card */}
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
+                {/* Cloud PDF File Card */}
+                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 flex items-center justify-center">
-                      <Printer className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-rose-950/60 text-red-600 dark:text-rose-400 border border-red-100 dark:border-rose-800/80 flex items-center justify-center">
+                      <FileText className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">Document Print Preview</div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">Cloud PDF File</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Full Server Rendered .pdf file</div>
                     </div>
                   </div>
                   <button 
-                    onClick={handlePrintPdf}
+                    onClick={handleExportPdf}
                     onMouseEnter={() => {
                       fetch('https://humanoidreqspecapp.onrender.com/api/exports/warmup').catch(() => {});
                       fetch('/api/exports/warmup').catch(() => {});
                     }}
-                    disabled={printingPdf}
-                    className={`w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${printingPdf ? 'opacity-75 cursor-wait' : ''}`}
+                    disabled={exportingPdf}
+                    className={`w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-xs transition duration-200 cursor-pointer shadow-2xs hover:shadow-xs flex items-center justify-center gap-2 ${exportingPdf ? 'opacity-75 cursor-wait' : ''}`}
                   >
-                    {printingPdf ? (
+                    {exportingPdf ? (
                       <>
-                        <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-slate-600 dark:border-slate-200 border-t-transparent"></div>
-                        Compiling PDF for Print...
+                        <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent"></div>
+                        Compiling 80+ Page PDF...
                       </>
                     ) : (
-                      <>Open Print Dialog (Formal Layout)</>
+                      <>Download PDF File (.pdf)</>
                     )}
                   </button>
                 </div>
