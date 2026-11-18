@@ -4,8 +4,9 @@ import {
   ArrowRight, ExternalLink, AlertTriangle, CheckCircle, Cpu, Code, 
   Activity, ShieldAlert, FileText, Table as TableIcon, GitMerge, 
   Link as LinkIcon, Search, RefreshCw, X, Edit3, Check, Info,
-  BookOpen, HelpCircle
+  BookOpen, HelpCircle, Printer
 } from 'lucide-react';
+import { printRtmPdf } from '../utils/rtmPdfExport';
 
 const getCategory = (reqId, sectionId = '', sectionTitle = '') => {
   const upper = (reqId || '').toUpperCase();
@@ -209,12 +210,15 @@ const BranchConnector = ({
 
 export default function TraceabilityMatrix({ 
   projectBlocks, 
+  projectName = 'Project',
+  project,
+  docMeta,
   onNavigateToSection, 
   onUpdateRequirementLinkage,
   onSeedHtgMatrix,
   onOpenHandbook
 }) {
-  const [viewMode, setViewMode] = useState('flow'); // Default to interactive flow view so arrows are immediately visible
+  const [viewMode, setViewMode] = useState('table'); // Default to formal SRS document table view
   const [searchQuery, setSearchQuery] = useState('');
   const [editingReq, setEditingReq] = useState(null);
   const [editLinkageValue, setEditLinkageValue] = useState('');
@@ -466,7 +470,7 @@ export default function TraceabilityMatrix({
           </div>
         </div>
 
-        {/* Right: Search Filter & Reference Seed Button */}
+        {/* Right: Search Filter, Export PDF & Reference Seed Button */}
         <div className="flex items-center gap-3">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -486,6 +490,15 @@ export default function TraceabilityMatrix({
               </button>
             )}
           </div>
+
+          <button
+            onClick={() => printRtmPdf({ project, projectBlocks, docMeta })}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold transition shadow-xs cursor-pointer select-none"
+            title="Export / Print Table 2.1 RTM as Landscape PDF (exact match of report)"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
 
           {onSeedHtgMatrix && (
             <button
@@ -711,10 +724,11 @@ export default function TraceabilityMatrix({
 
       {/* VIEW 1: Formal SRS Matrix Table (Table 2.1) */}
       {viewMode === 'table' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden flex flex-col">
-          <div className="p-4 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">Table 2.1: Requirements Traceability Matrix (RTM)</h3>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden flex flex-col p-6 space-y-4">
+          {/* Header controls bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Formal Specification Document View</span>
             </div>
             <div className="flex items-center gap-3">
               <button
@@ -736,93 +750,156 @@ export default function TraceabilityMatrix({
             </div>
           </div>
 
+          {/* Document Section 2 Header */}
+          <div className="space-y-2 pt-2">
+            <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-slate-800 pb-1">
+              <span>{project?.name || projectName || 'Humanoid Tourist Guide'} - Requirement Specification</span>
+              <span>Version {project?.docVersion || project?.version || 'v2.0'}</span>
+            </div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white uppercase tracking-tight">
+              2. REQUIREMENT TRACEABILITY MATRIX (RTM)
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              The RTM table below shows the traceability between the business requirements, stakeholder/user requirements, system requirements, hardware requirements and software requirements. The traceability ensures that all relevant requirements are aligned. The RTM table also shows the verification and validation (V&amp;V) method that will be used to ensure that each requirement will be met.
+            </p>
+          </div>
+
+          {/* HTG Metadata Header Block */}
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse" style={{ minWidth: '1400px', fontSize: '13px' }}>
+            <table 
+              className="w-full text-xs border border-slate-400 dark:border-slate-600 border-collapse" 
+              style={{ tableLayout: 'fixed', minWidth: '1200px' }}
+            >
               <thead>
-                <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider divide-x divide-slate-200 dark:divide-slate-700">
-                  <th className="py-3 px-2.5 text-center" style={{ width: '4.5%' }}>BR_ID</th>
-                  <th className="py-3 px-3" style={{ width: '11%' }}>Business Requirement (BR)</th>
-                  <th className="py-3 px-2 text-center" style={{ width: '4.5%' }}>Priority</th>
-                  <th className="py-3 px-2.5" style={{ width: '6%' }}>V&amp;V</th>
-                  <th className="py-3 px-2 text-center" style={{ width: '4.5%' }}>UC_ID</th>
-                  <th className="py-3 px-2.5" style={{ width: '7%' }}>Stakeholder</th>
-                  <th className="py-3 px-3" style={{ width: '11%' }}>Stakeholder/User Req (UC)</th>
-                  <th className="py-3 px-2.5" style={{ width: '6%' }}>V&amp;V</th>
-                  <th className="py-3 px-2 text-center" style={{ width: '5%' }}>FR_ID</th>
-                  <th className="py-3 px-3" style={{ width: '13%' }}>System Requirement (FR)</th>
-                  <th className="py-3 px-2.5" style={{ width: '6%' }}>V&amp;V</th>
-                  <th className="py-3 px-2 text-center" style={{ width: '4.5%' }}>HR_ID</th>
-                  <th className="py-3 px-3" style={{ width: '8%' }}>Hardware Req (HR)</th>
-                  <th className="py-3 px-2.5" style={{ width: '5%' }}>V&amp;V</th>
-                  <th className="py-3 px-2 text-center" style={{ width: '4.5%' }}>SR_ID</th>
-                  <th className="py-3 px-3" style={{ width: '8%' }}>Software Req (SR)</th>
-                  <th className="py-3 px-2.5" style={{ width: '5%' }}>V&amp;V</th>
+                <tr>
+                  <th colSpan="4" className="bg-slate-200 dark:bg-slate-800 py-1.5 px-3 text-center font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wider border border-slate-400 dark:border-slate-600 text-[11px]">
+                    REQUIREMENTS TRACEABILITY MATRIX
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+              <tbody className="bg-white dark:bg-slate-900 text-[11px] leading-tight">
+                <tr>
+                  <td style={{ width: '16%' }} className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Project name:</td>
+                  <td style={{ width: '34%' }} className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.name || projectName || '-'}</td>
+                  <td style={{ width: '16%' }} className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Written by:</td>
+                  <td style={{ width: '34%' }} className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.writtenBy || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Name of humanoid robot:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.humanoidName || '-'}</td>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Date written:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{docMeta?.dateWritten || project?.dateWritten || project?.releaseDate || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Document version number:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.docVersion || project?.version || 'v2.0'}</td>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Reviewed by:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.reviewedBy || '-'}</td>
+                </tr>
+                <tr>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Release Date:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{project?.releaseDate || '-'}</td>
+                  <td className="font-bold bg-slate-50 dark:bg-slate-800/80 p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200">Date reviewed:</td>
+                  <td className="p-1.5 border border-slate-400 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium">{docMeta?.dateReviewed || project?.dateReviewed || '-'}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* Table Caption */}
+          <div className="text-xs font-semibold italic text-slate-700 dark:text-slate-300 pt-1">
+            Table 2.1: Requirements Traceability Matrix
+          </div>
+
+          {/* Formal 17-Column Table */}
+          <div className="overflow-x-auto border border-slate-400 dark:border-slate-600 rounded">
+            <table 
+              className="w-full text-left border-collapse" 
+              style={{ minWidth: '1350px', tableLayout: 'fixed', fontSize: '11px', lineHeight: '1.3' }}
+            >
+              <thead>
+                <tr className="bg-slate-100 dark:bg-slate-800 text-[10.5px] font-bold text-slate-900 dark:text-slate-100">
+                  <th style={{ width: '4.5%' }} className="p-1.5 text-center border border-slate-400 dark:border-slate-600">BR_ID</th>
+                  <th style={{ width: '10.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">BR</th>
+                  <th style={{ width: '4.5%' }} className="p-1 text-center border border-slate-400 dark:border-slate-600">Priority</th>
+                  <th style={{ width: '5.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">V&amp;V</th>
+                  <th style={{ width: '4.5%' }} className="p-1.5 text-center border border-slate-400 dark:border-slate-600">UC_ID</th>
+                  <th style={{ width: '6.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">Stakeholder</th>
+                  <th style={{ width: '10.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">UC</th>
+                  <th style={{ width: '5.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">V&amp;V</th>
+                  <th style={{ width: '4.5%' }} className="p-1.5 text-center border border-slate-400 dark:border-slate-600">FR_ID</th>
+                  <th style={{ width: '11%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">FR</th>
+                  <th style={{ width: '5.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">V&amp;V</th>
+                  <th style={{ width: '4.5%' }} className="p-1.5 text-center border border-slate-400 dark:border-slate-600">HR_ID</th>
+                  <th style={{ width: '10.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">HR</th>
+                  <th style={{ width: '5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">V&amp;V</th>
+                  <th style={{ width: '4.5%' }} className="p-1.5 text-center border border-slate-400 dark:border-slate-600">SR_ID</th>
+                  <th style={{ width: '10.5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">SR</th>
+                  <th style={{ width: '5%' }} className="p-1.5 border border-slate-400 dark:border-slate-600">V&amp;V</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-900 text-[11px]">
                 {rtmTableRows.length > 0 ? (
                   rtmTableRows.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-indigo-50/20 dark:hover:bg-indigo-950/20 divide-x divide-slate-100 dark:divide-slate-800/60 transition duration-150 text-xs">
+                    <tr key={idx} className="hover:bg-indigo-50/20 dark:hover:bg-indigo-950/20 transition duration-150">
                       {/* BR */}
-                      <td className="py-3 px-2 text-center font-bold text-blue-700 dark:text-blue-400 bg-blue-50/20 dark:bg-blue-950/20 font-mono">
+                      <td className="p-1.5 text-center font-bold text-blue-900 dark:text-blue-300 font-mono align-top border border-slate-400 dark:border-slate-600">
                         {row.br?.reqId || '-'}
                       </td>
-                      <td className="py-3 px-3 font-medium text-slate-800 dark:text-slate-200 leading-snug whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.br?.description || '-'}
                       </td>
-                      <td className="py-3 px-2 text-center">
-                        <span className="px-2 py-0.5 rounded text-xs font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                          {row.br?.priority || 'High'}
-                        </span>
+                      <td className="p-1 text-center font-bold text-slate-900 dark:text-slate-100 align-top border border-slate-400 dark:border-slate-600">
+                        {row.br?.priority || 'High'}
                       </td>
-                      <td className="py-3 px-2 text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.br?.vv || row.br?.v_and_v || 'User acceptance'}
                       </td>
 
                       {/* STR / UC */}
-                      <td className="py-3 px-2 text-center font-bold text-indigo-700 dark:text-indigo-400 bg-indigo-50/20 dark:bg-indigo-950/20 font-mono">
+                      <td className="p-1.5 text-center font-bold text-indigo-900 dark:text-indigo-300 font-mono align-top border border-slate-400 dark:border-slate-600">
                         {row.str?.reqId || '-'}
                       </td>
-                      <td className="py-3 px-2 text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists'}
                       </td>
-                      <td className="py-3 px-3 text-slate-800 dark:text-slate-200 leading-snug whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
                         {(row.str?.description || '-').replace(/\(.*?\)/, '').trim()}
                       </td>
-                      <td className="py-3 px-2 text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.str?.vv || row.str?.v_and_v || 'Field trials'}
                       </td>
 
                       {/* SYR / FR */}
-                      <td className="py-3 px-2 text-center font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50/20 dark:bg-emerald-950/20 font-mono">
+                      <td className="p-1.5 text-center font-bold text-emerald-900 dark:text-emerald-300 font-mono align-top border border-slate-400 dark:border-slate-600">
                         {row.syr?.reqId || '-'}
                       </td>
-                      <td className="py-3 px-3 text-slate-800 dark:text-slate-200 leading-snug whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.syr?.description || '-'}
                       </td>
-                      <td className="py-3 px-2 text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.syr?.vv || row.syr?.v_and_v || 'Simulation'}
                       </td>
 
                       {/* HR */}
-                      <td className="py-3 px-2 text-center font-bold text-amber-700 dark:text-amber-400 bg-amber-50/20 dark:bg-amber-950/20 font-mono">
+                      <td className="p-1.5 text-center font-bold text-amber-900 dark:text-amber-300 font-mono align-top border border-slate-400 dark:border-slate-600">
                         {row.hr?.reqId || '-'}
                       </td>
-                      <td className="py-3 px-3 text-slate-800 dark:text-slate-200 leading-snug whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.hr?.description || '-'}
                       </td>
-                      <td className="py-3 px-2 text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.hr?.vv || row.hr?.v_and_v || 'Bench test'}
                       </td>
 
                       {/* SR */}
-                      <td className="py-3 px-2 text-center font-bold text-rose-700 dark:text-rose-400 bg-rose-50/20 dark:bg-rose-950/20 font-mono">
+                      <td className="p-1.5 text-center font-bold text-rose-900 dark:text-rose-300 font-mono align-top border border-slate-400 dark:border-slate-600">
                         {row.sr?.reqId || '-'}
                       </td>
-                      <td className="py-3 px-3 text-slate-800 dark:text-slate-200 leading-snug whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.sr?.description || '-'}
                       </td>
-                      <td className="py-3 px-2 text-xs text-slate-600 dark:text-slate-400 whitespace-normal break-words">
+                      <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
                         {row.sr?.vv || row.sr?.v_and_v || 'API validation'}
                       </td>
                     </tr>

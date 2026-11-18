@@ -20,8 +20,6 @@ export default function AIChangeIntelligenceModal({
   onReanalyze,
   onApply
 }) {
-  if (!isOpen) return null;
-
   const [useDetailedSections, setUseDetailedSections] = useState(false);
   const [editableSectionsChanged, setEditableSectionsChanged] = useState(
     aiResult?.sectionsChangedShort || ''
@@ -61,6 +59,8 @@ export default function AIChangeIntelligenceModal({
     });
     onClose();
   };
+
+  if (!isOpen) return null;
 
   const diffs = diffAnalysis?.diffs || [];
 

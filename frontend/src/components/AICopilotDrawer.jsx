@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Bot, Sparkles, Send, X, AlertTriangle, 
-  RotateCcw, ShieldCheck, ChevronRight, Copy, CheckCheck, Lightbulb, 
+  RotateCcw, ShieldCheck, ChevronRight, ChevronLeft, Copy, CheckCheck, Lightbulb, 
   Trash2, ClipboardList, ExternalLink, ArrowRight, CheckCircle2, FileText, PlusCircle
 } from 'lucide-react';
 import { useAIAudit } from '../context/AIAuditContext';
@@ -281,6 +281,29 @@ export default function AICopilotDrawer({
   };
 
   const messagesEndRef = useRef(null);
+  const promptScrollRef = useRef(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(true);
+
+  const checkPromptScroll = () => {
+    if (!promptScrollRef.current) return;
+    const { scrollLeft, scrollWidth, clientWidth } = promptScrollRef.current;
+    setCanScrollLeft(scrollLeft > 6);
+    setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 6);
+  };
+
+  const handleScrollPrompts = (direction) => {
+    if (!promptScrollRef.current) return;
+    const offset = direction === 'left' ? -160 : 160;
+    promptScrollRef.current.scrollBy({ left: offset, behavior: 'smooth' });
+    setTimeout(checkPromptScroll, 350);
+  };
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'chat') {
+      setTimeout(checkPromptScroll, 150);
+    }
+  }, [isOpen, activeTab]);
 
   // Retrieve all documented issues across all sections (counted per flagged requirement)
   const projectIssues = getProjectIssues(projectId, projectBlocks);
@@ -568,9 +591,28 @@ export default function AICopilotDrawer({
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Quick Action Prompts */}
-          <div className="px-3 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80">
-            <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar py-0.5">
+          {/* Quick Action Prompts with Navigation Chevrons */}
+          <div className="relative px-2 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center group">
+            {/* Left Scroll Chevron */}
+            {canScrollLeft && (
+              <button
+                type="button"
+                onClick={() => handleScrollPrompts('left')}
+                className="absolute left-1.5 z-10 p-1 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 shadow-xs hover:scale-110 transition cursor-pointer"
+                title="Scroll left"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {/* Scrolling container */}
+            <div 
+              ref={promptScrollRef}
+              onScroll={checkPromptScroll}
+              className={`flex items-center gap-1.5 overflow-x-auto hide-scrollbar py-0.5 scroll-smooth w-full ${
+                canScrollLeft ? 'pl-6' : 'pl-1'
+              } ${canScrollRight ? 'pr-6' : 'pr-1'}`}
+            >
               {quickPrompts.map((qp, idx) => (
                 <button
                   key={idx}
@@ -583,6 +625,18 @@ export default function AICopilotDrawer({
                 </button>
               ))}
             </div>
+
+            {/* Right Scroll Chevron */}
+            {canScrollRight && (
+              <button
+                type="button"
+                onClick={() => handleScrollPrompts('right')}
+                className="absolute right-1.5 z-10 p-1 rounded-full bg-white/95 dark:bg-slate-800/95 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 shadow-xs hover:scale-110 transition cursor-pointer"
+                title="Scroll right to see more actions"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Input Form */}

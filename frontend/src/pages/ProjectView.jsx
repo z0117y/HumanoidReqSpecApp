@@ -244,6 +244,12 @@ export default function ProjectView() {
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
+  const [exportModal, setExportModal] = useState({
+    isOpen: false,
+    type: null, // 'docx' | 'pdf' | 'print'
+    title: '',
+    controller: null
+  });
   
   // This holds the actual live blocks for the current tab.
   const [tabBlocks, setTabBlocks] = useState([]);
@@ -1167,9 +1173,38 @@ export default function ProjectView() {
       notifySaveSuccess();
     } catch (err) {
       console.error('Error persisting tab blocks to database:', err);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     }
   };
+
+  // Task 1 & 2: Manual Save Trigger & Ctrl+S Keyboard Shortcut
+  const handleManualSave = async () => {
+    setSaveStatus('saving');
+    try {
+      const key = mapToBlockKey(activeTab);
+      if (['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'].includes(key) && tabBlocks) {
+        await handleUpdateTabBlocks(tabBlocks);
+      } else if (activeTab === 'Project Details') {
+        if (docMeta) await saveDocMeta(docMeta);
+        if (revisionHistory) await saveRevisionHistory(revisionHistory);
+      }
+      notifySaveSuccess();
+    } catch (err) {
+      console.error('Manual save failed:', err);
+      setSaveStatus('error');
+    }
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        handleManualSave();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, tabBlocks, docMeta, revisionHistory]);
 
   // Helper to construct lean, stripped blocks for high-speed network transmission to backend export engine
   const buildEnrichedExportBlocks = (blocksMap) => {
@@ -1197,7 +1232,7 @@ export default function ProjectView() {
   };
 
   // High-performance multi-tier export fetch with direct cloud backend, edge fallback, and spin-up patience
-  const fetchExportApi = async (endpoint, payload, maxAttempts = 2) => {
+  const fetchExportApi = async (endpoint, payload, maxAttempts = 2, userAbortSignal = null) => {
     const urls = [];
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       urls.push('http://localhost:5000' + endpoint);
@@ -1217,11 +1252,21 @@ export default function ProjectView() {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       for (const url of candidates) {
+        if (userAbortSignal?.aborted) {
+          const abortErr = new Error('Export cancelled by user');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
         try {
           const controller = new AbortController();
           // Allow up to 65 seconds for massive 80+ page specifications to compile and stream
           const timeoutMs = 65000;
           const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+          const onUserAbort = () => controller.abort();
+          if (userAbortSignal) {
+            userAbortSignal.addEventListener('abort', onUserAbort, { once: true });
+          }
 
           const response = await fetch(url, {
             method: 'POST',
@@ -1230,13 +1275,26 @@ export default function ProjectView() {
             signal: controller.signal
           });
           clearTimeout(timeoutId);
+          if (userAbortSignal) {
+            userAbortSignal.removeEventListener('abort', onUserAbort);
+          }
 
           if (response.ok) return response;
           const errJson = await response.json().catch(() => ({}));
           lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
         } catch (err) {
+          if (userAbortSignal?.aborted) {
+            const abortErr = new Error('Export cancelled by user');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
           lastErr = err;
         }
+      }
+      if (userAbortSignal?.aborted) {
+        const abortErr = new Error('Export cancelled by user');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
       // If initial attempt failed, wait 1.5 seconds for cloud server spin-up before retrying
       if (attempt < maxAttempts) {
@@ -1244,6 +1302,16 @@ export default function ProjectView() {
       }
     }
     throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
+  };
+
+  const handleCancelExport = () => {
+    if (exportModal.controller) {
+      exportModal.controller.abort();
+    }
+    setExportModal({ isOpen: false, type: null, title: '', controller: null });
+    setExportingDocx(false);
+    setExportingPdf(false);
+    setPrintingPdf(false);
   };
 
   const printDocumentDirectly = async (payload, title) => {
@@ -1292,18 +1360,27 @@ export default function ProjectView() {
             printWindow.print();
           }
         } finally {
+          setExportModal({ isOpen: false, type: null, title: '', controller: null });
           setTimeout(() => printIframe.remove(), 60000);
         }
       }, 500);
     } catch (err) {
       console.error('Print preview error:', err);
       alert('Unable to generate print preview: ' + err.message);
+      setExportModal({ isOpen: false, type: null, title: '', controller: null });
     }
   };
 
   const handleExportPdf = async () => {
+    const controller = new AbortController();
     try {
       setExportingPdf(true);
+      setExportModal({
+        isOpen: true,
+        type: 'pdf',
+        title: 'Preparing PDF File (.pdf)...',
+        controller
+      });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
       const payload = {
         project: {
@@ -1328,7 +1405,7 @@ export default function ProjectView() {
 
       let downloaded = false;
       try {
-        const response = await fetchExportApi('/api/exports/pdf', payload);
+        const response = await fetchExportApi('/api/exports/pdf', payload, 2, controller.signal);
         const blob = await response.blob();
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1340,23 +1417,39 @@ export default function ProjectView() {
         window.URL.revokeObjectURL(url);
         downloaded = true;
       } catch (serverErr) {
+        if (serverErr.name === 'AbortError' || controller.signal.aborted) {
+          console.log('PDF export cancelled by user.');
+          return;
+        }
         console.warn('Direct PDF failed, falling back to browser print engine:', serverErr);
       }
 
-      if (!downloaded) {
+      if (!downloaded && !controller.signal.aborted) {
         await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
       }
     } catch (err) {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
+        console.log('PDF export cancelled by user.');
+        return;
+      }
       console.error('PDF export error:', err);
       alert('PDF Export Notice: ' + err.message);
     } finally {
       setExportingPdf(false);
+      setExportModal({ isOpen: false, type: null, title: '', controller: null });
     }
   };
 
   const handleExportDocx = async () => {
+    const controller = new AbortController();
     try {
       setExportingDocx(true);
+      setExportModal({
+        isOpen: true,
+        type: 'docx',
+        title: 'Preparing Word Document (.docx)...',
+        controller
+      });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
       const payload = {
         project: {
@@ -1379,7 +1472,7 @@ export default function ProjectView() {
         signatureScale: exportSignatureScale
       };
 
-      const response = await fetchExportApi('/api/exports/docx', payload);
+      const response = await fetchExportApi('/api/exports/docx', payload, 2, controller.signal);
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1390,16 +1483,28 @@ export default function ProjectView() {
       a.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
+        console.log('DOCX export cancelled by user.');
+        return;
+      }
       console.error(err);
       alert('DOCX Export: ' + err.message + '\n\nIf the server is waking up, please wait a few seconds and click Export again.');
     } finally {
       setExportingDocx(false);
+      setExportModal({ isOpen: false, type: null, title: '', controller: null });
     }
   };
 
   const handlePrintPdf = async () => {
+    const controller = new AbortController();
     try {
       setPrintingPdf(true);
+      setExportModal({
+        isOpen: true,
+        type: 'print',
+        title: 'Preparing Print Layout...',
+        controller
+      });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
       const payload = {
         project: {
@@ -1424,10 +1529,14 @@ export default function ProjectView() {
 
       await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
     } catch (err) {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
+        return;
+      }
       console.error('Print preview error:', err);
       window.print();
     } finally {
       setPrintingPdf(false);
+      setExportModal({ isOpen: false, type: null, title: '', controller: null });
     }
   };
 
@@ -1752,7 +1861,7 @@ export default function ProjectView() {
       notifySaveSuccess();
     } catch (err) {
       console.error('Error saving disabled sections map:', err);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     }
   };
 
@@ -1876,7 +1985,7 @@ export default function ProjectView() {
       notifySaveSuccess();
     } catch (err) {
       console.error('Error saving section status map:', err);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     }
   };
 
@@ -2045,7 +2154,7 @@ export default function ProjectView() {
       notifySaveSuccess();
     } catch (err) {
       console.error('Error saving project lists to database:', err);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     }
   };
 
@@ -2078,7 +2187,7 @@ export default function ProjectView() {
     } catch (err) {
       console.error('Error saving document identification metadata:', err);
       alert('Failed to save document details: ' + err.message);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     } finally {
       setIsDocMetaSaving(false);
     }
@@ -2109,7 +2218,7 @@ export default function ProjectView() {
     } catch (err) {
       console.error('Error saving revision history:', err);
       alert('Failed to save revision history: ' + err.message);
-      setSaveStatus('saved');
+      setSaveStatus('error');
     }
   };
 
@@ -3010,14 +3119,26 @@ export default function ProjectView() {
               <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping inline-block" />
               <span>Saving...</span>
             </div>
-          ) : (
-            <div 
+          ) : saveStatus === 'error' ? (
+            <button
               id="workspace-save-status"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-2xs transition-all duration-300 select-none"
+              onClick={handleManualSave}
+              title="Save failed. Click to retry or press Ctrl+S"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold shadow-2xs hover:bg-rose-100 dark:hover:bg-rose-900/60 cursor-pointer transition select-none"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.5]" />
+              <span>Save failed · Retry</span>
+            </button>
+          ) : (
+            <button 
+              id="workspace-save-status"
+              onClick={handleManualSave}
+              title="All changes saved. Click or press Ctrl+S to save manually."
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-2xs hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer transition-all duration-300 select-none"
             >
               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.5]" />
               <span>Saved</span>
-            </div>
+            </button>
           )}
 
           <button
@@ -4472,10 +4593,10 @@ export default function ProjectView() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {/* Instant PDF Card (Recommended for large specs) */}
+                {/* Instant PDF Card */}
                 <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border-2 border-emerald-400 dark:border-emerald-500 transition-all shadow-xs flex flex-col justify-between space-y-4 group relative overflow-hidden">
                   <div className="absolute top-2.5 right-2.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-700">
-                    ⚡ 0s Instant
+                    ⚡ Recommended
                   </div>
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-800/80 flex items-center justify-center">
@@ -4483,7 +4604,6 @@ export default function ProjectView() {
                     </div>
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-white">Instant PDF / Print</div>
-                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Recommended for 80+ pg specs</div>
                     </div>
                   </div>
                   <button 
@@ -4501,7 +4621,7 @@ export default function ProjectView() {
                         Opening Dialog...
                       </>
                     ) : (
-                      <>⚡ Open Instant PDF / Print (0s)</>
+                      <>Print / Save as PDF</>
                     )}
                   </button>
                 </div>
@@ -4514,7 +4634,6 @@ export default function ProjectView() {
                     </div>
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-white">Word Document</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">With Native Table of Contents</div>
                     </div>
                   </div>
                   <button 
@@ -4532,20 +4651,19 @@ export default function ProjectView() {
                         Generating Word Document...
                       </>
                     ) : (
-                      <>Download Word Document (.docx)</>
+                      <>Download .docx</>
                     )}
                   </button>
                 </div>
 
-                {/* Cloud PDF File Card */}
+                {/* PDF File Card */}
                 <div className="bg-white dark:bg-slate-800 p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-red-400 dark:hover:border-red-500 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between space-y-4 group">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-rose-950/60 text-red-600 dark:text-rose-400 border border-red-100 dark:border-rose-800/80 flex items-center justify-center">
                       <FileText className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">Cloud PDF File</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Full Server Rendered .pdf file</div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-white">PDF File</div>
                     </div>
                   </div>
                   <button 
@@ -4560,10 +4678,10 @@ export default function ProjectView() {
                     {exportingPdf ? (
                       <>
                         <div className="animate-spin rounded-full h-3.5 w-3.5 border-2 border-white border-t-transparent"></div>
-                        Compiling 80+ Page PDF...
+                        Compiling PDF Document...
                       </>
                     ) : (
-                      <>Download PDF File (.pdf)</>
+                      <>Download .pdf</>
                     )}
                   </button>
                 </div>
@@ -4575,17 +4693,11 @@ export default function ProjectView() {
 
         {activeTab === 'RTM Matrix' && (
           <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 transition-colors">
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-4">
-              <div>
-                <h2 className="text-xl font-medium text-gray-900 dark:text-white">Requirements Traceability Matrix (RTM)</h2>
-                <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
-                  End-to-End mapping from Business drivers down to Software implementation.
-                </p>
-              </div>
-            </div>
-            
             <TraceabilityMatrix 
               projectBlocks={projectBlocks} 
+              project={project}
+              docMeta={docMeta}
+              projectName={project?.name || project?.project_name}
               onNavigateToSection={(sectionId) => {
                 let targetTab = null;
                 for (const key of Object.keys(projectBlocks)) {
@@ -6506,6 +6618,72 @@ export default function ProjectView() {
           currentUser={user}
           isLeader={isLeader}
         />
+      )}
+
+      {/* Export Progress & Loading Modal */}
+      {exportModal.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-sm w-full p-6 flex flex-col items-center text-center space-y-4 animate-in zoom-in-95 duration-200">
+            {/* Themed Icon with subtle bounce */}
+            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-xs ${
+              exportModal.type === 'docx' 
+                ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900' 
+                : exportModal.type === 'pdf'
+                ? 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 border border-rose-100 dark:border-rose-900'
+                : 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900'
+            }`}>
+              <FileDown className="w-7 h-7 animate-bounce" />
+            </div>
+
+            {/* Title & Info */}
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {exportModal.title}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Larger documents may take a few moments to process.
+              </p>
+            </div>
+
+            {/* Animated Progress Bar with Left-to-Right Sweep */}
+            <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden relative">
+              <div 
+                className={`h-full rounded-full ${
+                  exportModal.type === 'docx' 
+                    ? 'bg-indigo-600 dark:bg-indigo-500' 
+                    : exportModal.type === 'pdf'
+                    ? 'bg-rose-600 dark:bg-rose-500'
+                    : 'bg-emerald-600 dark:bg-emerald-500'
+                }`}
+                style={{
+                  width: '35%',
+                  animation: 'exportSweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite'
+                }}
+              />
+              <style>{`
+                @keyframes exportSweep {
+                  0% { transform: translateX(-100%); }
+                  50% { transform: translateX(150%); }
+                  100% { transform: translateX(350%); }
+                }
+              `}</style>
+            </div>
+
+            {/* Cue Footnote */}
+            <p className="text-[11px] text-slate-400 dark:text-slate-500">
+              Your download will start automatically once ready.
+            </p>
+
+            {/* Cancel Button */}
+            <button
+              type="button"
+              onClick={handleCancelExport}
+              className="mt-1 px-4 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
     </>
   );

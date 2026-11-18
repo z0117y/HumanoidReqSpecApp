@@ -515,7 +515,7 @@ export default function CreateProject() {
               <h3 className="font-semibold text-gray-800 dark:text-slate-200 text-sm">Requirement specification types</h3>
             </div>
             <div className="p-6 bg-white dark:bg-slate-900 space-y-4">
-              <p className="text-sm text-gray-600 dark:text-slate-400">Select all requirement specification types this project covers. Only selected types will appear as tab in your workspace</p>
+              <p className="text-sm text-gray-600 dark:text-slate-400">Select all requirement specification types this project covers. Only selected types will appear as tabs in your workspace.</p>
               <div className="flex flex-wrap gap-3">
                 {allReqTypes.map(type => (
                   <button 

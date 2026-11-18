@@ -399,7 +399,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
             } else if (b.content && b.content.includes('<table')) {
                 const $ = cheerio.load(b.content);
                 $('table').each((tIdx, tbl) => {
-                    const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
+                    const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() ||
                                 $(tbl).attr('data-caption') || `Table in ${b.title}`;
                     const num = $(tbl).attr('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
                     blockTables.push({ num, title: cap });
@@ -467,7 +467,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 const $ = cheerio.load(b.content);
                 $('figure').each((idx, fig) => {
                     const figNum = $(fig).attr('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
-                    const caption = $(fig).find('figcaption').text().replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() || $(fig).attr('data-caption') || 'Diagram';
+                    const caption = $(fig).find('figcaption').text().replace(/^Figure\s+[\d.]+\s*[:.]?\s*/i, '').trim() || $(fig).attr('data-caption') || 'Diagram';
                     const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
                     figures.push({ num: figNum, title: caption, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
@@ -487,7 +487,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 // Check for custom tables inside content
                 $('table').each((idx, tbl) => {
                     foundTbl = true;
-                    const caption = $(tbl).find('caption').text().replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() ||
+                    const caption = $(tbl).find('caption').text().replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() ||
                                     $(tbl).attr('data-caption') || `Table in ${b.title}`;
                     const tblNum = $(tbl).attr('data-table-num') || `Table ${b.id}.${idx + 1}`;
                     const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
@@ -809,6 +809,26 @@ const buildHtmlDocument = (data) => {
       font-size: ${numFontSize}pt;
       margin: 0;
       padding: 0;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    * {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    @media print {
+      body {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .page-break {
+        page-break-before: always !important;
+        break-before: page !important;
+      }
+      .avoid-break {
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
     }
     p, li, .block-content, .block-content p, .block-content li, .block-content div:not([class*="table"]):not([class*="toc"]):not([class*="caption"]) {
       font-size: ${numFontSize}pt;
@@ -1375,7 +1395,7 @@ const buildHtmlDocument = (data) => {
                     }
                 });
                 $('table').each((idx, tbl) => {
-                    const tblNum = `Table ${blockId}.${idx + 1}`;
+                    const tblNum = $(tbl).attr('data-table-num') || `Table ${blockId}.${idx + 1}`;
                     const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     $(tbl).attr('id', `tab-${tblSlug}`);
                 });

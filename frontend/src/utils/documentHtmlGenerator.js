@@ -1,12 +1,14 @@
 // Auto-generated client-side high-fidelity HTML specification generator
 // Provides 0ms instantaneous Print Preview and zero-failure fallback
+import { standardTableSkeletons } from './standardTableSkeletons.js';
+
 // Universal browser/client safe DOM parser helper (zero external dependencies)
 const parseHtmlDoc = (htmlString) => {
     if (typeof DOMParser !== 'undefined') {
         try {
             const parser = new DOMParser();
             return parser.parseFromString(htmlString || '', 'text/html');
-        } catch (e) {
+        } catch {
             return null;
         }
     }
@@ -109,7 +111,7 @@ const parseApprovers = (approvers) => {
                     signedAt: a?.signedAt || ''
                 }));
             }
-        } catch (e) {
+        } catch {
             // Plain text fallback
             return approvers.split(', ').map(str => {
                 const match = str.match(/(.*?)\s*\((.*)\)/);
@@ -400,7 +402,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                         const tblEls = doc.querySelectorAll('table');
                         tblEls.forEach((tbl, tIdx) => {
                             const capEl = tbl.querySelector('caption');
-                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() : '';
                             const cap = capText || tbl.getAttribute('data-caption') || `Table in ${b.title}`;
                             const num = tbl.getAttribute('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
                             blockTables.push({ num, title: cap });
@@ -476,7 +478,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         figEls.forEach((fig, idx) => {
                             const figNum = fig.getAttribute('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
                             const capEl = fig.querySelector('figcaption');
-                            const capText = capEl ? capEl.textContent.replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const capText = capEl ? capEl.textContent.replace(/^Figure\s+[\d.]+\s*[:.]?\s*/i, '').trim() : '';
                             const caption = capText || fig.getAttribute('data-caption') || 'Diagram';
                             const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                             const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -498,7 +500,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         tblEls.forEach((tbl, idx) => {
                             foundTbl = true;
                             const capEl = tbl.querySelector('caption');
-                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+                            const capText = capEl ? capEl.textContent.replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() : '';
                             const caption = capText || tbl.getAttribute('data-caption') || `Table in ${b.title}`;
                             const tblNum = tbl.getAttribute('data-table-num') || `Table ${b.id}.${idx + 1}`;
                             const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
@@ -638,6 +640,26 @@ export const buildHtmlDocument = (data) => {
       font-size: ${numFontSize}pt;
       margin: 0;
       padding: 0;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    * {
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    @media print {
+      body {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .page-break {
+        page-break-before: always !important;
+        break-before: page !important;
+      }
+      .avoid-break {
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+      }
     }
     p, li, .block-content, .block-content p, .block-content li, .block-content div:not([class*="table"]):not([class*="toc"]):not([class*="caption"]) {
       font-size: ${numFontSize}pt;
@@ -1204,13 +1226,13 @@ export const buildHtmlDocument = (data) => {
                 });
 
                 doc.querySelectorAll('table').forEach((tbl, idx) => {
-                    const tblNum = `Table ${blockId}.${idx + 1}`;
+                    const tblNum = tbl.getAttribute('data-table-num') || `Table ${blockId}.${idx + 1}`;
                     const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     tbl.setAttribute('id', `tab-${tblSlug}`);
                 });
 
                 return doc.body.innerHTML;
-            } catch (e) {
+            } catch {
                 return content;
             }
         };
@@ -1261,5 +1283,232 @@ export const buildHtmlDocument = (data) => {
     return { html, project, marginConfig, fontConfig };
 };
 
+/**
+ * Builds standalone Landscape A4 HTML for the RTM Matrix page,
+ * matching 100% pixel-for-pixel the formal specification export.
+ */
+export const buildStandaloneRtmHtml = ({ project = {}, projectBlocks = {}, docMeta = {} } = {}) => {
+    const rtmData = buildRtmData(projectBlocks);
+    const dateWritten = docMeta?.dateWritten || project.dateWritten || project.releaseDate || '-';
+    const dateReviewed = docMeta?.dateReviewed || project.dateReviewed || '-';
+    const projName = project.name || project.project_name || 'Humanoid Tourist Guide';
+    const docVersion = project.docVersion || project.version || 'v2.0';
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${projName} - Requirements Traceability Matrix</title>
+  <style>
+    @page {
+      size: A4 landscape;
+      margin: 10mm 12mm;
+      @bottom-right {
+        content: counter(page);
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #0f172a;
+      background-color: #ffffff;
+      margin: 0;
+      padding: 0;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .rtm-running-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 8pt;
+      color: #475569;
+      border-bottom: 1px solid #94a3b8;
+      padding-bottom: 4px;
+      margin-bottom: 8px;
+    }
+    .rtm-title {
+      margin-top: 0;
+      margin-bottom: 6px;
+      font-size: 13.5pt;
+      font-weight: 800;
+      color: #0f172a;
+      letter-spacing: -0.2px;
+      text-transform: uppercase;
+    }
+    .rtm-intro {
+      font-size: 8pt;
+      margin-bottom: 8px;
+      line-height: 1.35;
+      color: #1e293b;
+    }
+    .rtm-meta-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 8px;
+      font-size: 7.2pt;
+      table-layout: fixed;
+    }
+    .rtm-meta-table th, .rtm-meta-table td {
+      border: 1px solid #64748b;
+      padding: 2.5px 6px;
+      line-height: 1.3;
+    }
+    .rtm-meta-title {
+      background-color: #e2e8f0;
+      text-align: center;
+      font-weight: 800;
+      font-size: 8pt;
+      color: #0f172a;
+      letter-spacing: 0.5px;
+    }
+    .table-caption {
+      font-size: 7.8pt;
+      font-style: italic;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+    .rtm-htg-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 6.8pt;
+      line-height: 1.25;
+      table-layout: fixed;
+    }
+    .rtm-htg-table th {
+      background-color: #f1f5f9;
+      color: #0f172a;
+      border: 1px solid #64748b;
+      padding: 4px 3px;
+      font-weight: 700;
+      text-align: left;
+      vertical-align: middle;
+      font-size: 6.8pt;
+    }
+    .rtm-htg-table td {
+      border: 1px solid #94a3b8;
+      padding: 3px 3px;
+      vertical-align: top;
+      word-break: break-word;
+      font-size: 6.8pt;
+    }
+    @media print {
+      body {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="rtm-running-header">
+    <span>${projName} - Requirement Specification</span>
+    <span>Version ${docVersion}</span>
+  </div>
+
+  <h1 class="rtm-title">2. REQUIREMENT TRACEABILITY MATRIX (RTM)</h1>
+  <p class="rtm-intro">The RTM table below shows the traceability between the business requirements, stakeholder/user requirements, system requirements, hardware requirements and software requirements. The traceability ensures that all relevant requirements are aligned. The RTM table also shows the verification and validation (V&amp;V) method that will be used to ensure that each requirement will be met.</p>
+
+  <table class="rtm-meta-table">
+    <thead>
+      <tr>
+        <th colspan="4" class="rtm-meta-title">REQUIREMENTS TRACEABILITY MATRIX</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td style="width: 16%; font-weight: bold; background-color: #f8fafc;">Project name:</td>
+        <td style="width: 34%;">${projName}</td>
+        <td style="width: 16%; font-weight: bold; background-color: #f8fafc;">Written by:</td>
+        <td style="width: 34%;">${project.writtenBy || '-'}</td>
+      </tr>
+      <tr>
+        <td style="font-weight: bold; background-color: #f8fafc;">Name of humanoid robot:</td>
+        <td>${project.humanoidName || '-'}</td>
+        <td style="font-weight: bold; background-color: #f8fafc;">Date written:</td>
+        <td>${dateWritten}</td>
+      </tr>
+      <tr>
+        <td style="font-weight: bold; background-color: #f8fafc;">Document version number:</td>
+        <td>${docVersion}</td>
+        <td style="font-weight: bold; background-color: #f8fafc;">Reviewed by:</td>
+        <td>${project.reviewedBy || '-'}</td>
+      </tr>
+      <tr>
+        <td style="font-weight: bold; background-color: #f8fafc;">Release Date:</td>
+        <td>${project.releaseDate || '-'}</td>
+        <td style="font-weight: bold; background-color: #f8fafc;">Date reviewed:</td>
+        <td>${dateReviewed}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="table-caption">Table 2.1: Requirements Traceability Matrix</div>
+
+  <table class="rtm-htg-table">
+    <thead>
+      <tr>
+        <th style="width: 4.5%;">BR_ID</th>
+        <th style="width: 10.5%;">BR</th>
+        <th style="width: 4.5%;">Priority</th>
+        <th style="width: 5.5%;">V&amp;V</th>
+        <th style="width: 4.5%;">UC_ID</th>
+        <th style="width: 6.5%;">Stakeholder</th>
+        <th style="width: 10.5%;">UC</th>
+        <th style="width: 5.5%;">V&amp;V</th>
+        <th style="width: 4.5%;">FR_ID</th>
+        <th style="width: 11%;">FR</th>
+        <th style="width: 5.5%;">V&amp;V</th>
+        <th style="width: 4.5%;">HR_ID</th>
+        <th style="width: 10.5%;">HR</th>
+        <th style="width: 5%;">V&amp;V</th>
+        <th style="width: 4.5%;">SR_ID</th>
+        <th style="width: 10.5%;">SR</th>
+        <th style="width: 5%;">V&amp;V</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rtmData.length > 0 ? rtmData.map(row => {
+        const strDesc = (row.str?.description || '-').replace(/\(.*?\)/, '').trim();
+        const strStakeholder = row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists';
+
+        return `
+        <tr>
+          <!-- BR -->
+          <td style="font-weight: bold; color: #1e3a8a;">${row.br?.reqId || '-'}</td>
+          <td>${row.br?.description || '-'}</td>
+          <td style="text-align: center; font-weight: 600;">${row.br?.priority || 'High'}</td>
+          <td>${row.br?.vv || row.br?.v_and_v || 'User acceptance'}</td>
+
+          <!-- UC / STR -->
+          <td style="font-weight: bold; color: #4338ca;">${row.str?.reqId || '-'}</td>
+          <td>${strStakeholder}</td>
+          <td>${strDesc}</td>
+          <td>${row.str?.vv || row.str?.v_and_v || 'Field trials'}</td>
+
+          <!-- FR / SYR -->
+          <td style="font-weight: bold; color: #065f46;">${row.syr?.reqId || '-'}</td>
+          <td>${row.syr?.description || '-'}</td>
+          <td>${row.syr?.vv || row.syr?.v_and_v || 'Simulation'}</td>
+
+          <!-- HR -->
+          <td style="font-weight: bold; color: #92400e;">${row.hr?.reqId || '-'}</td>
+          <td>${row.hr?.description || '-'}</td>
+          <td>${row.hr?.vv || row.hr?.v_and_v || 'Bench test'}</td>
+
+          <!-- SR -->
+          <td style="font-weight: bold; color: #9f1239;">${row.sr?.reqId || '-'}</td>
+          <td>${row.sr?.description || '-'}</td>
+          <td>${row.sr?.vv || row.sr?.v_and_v || 'API validation'}</td>
+        </tr>
+      `}).join('') : '<tr><td colspan="17" style="text-align: center; color: #64748b; font-style: italic; padding: 12px;">No cross-level requirement linkages defined to build RTM matrix.</td></tr>'}
+    </tbody>
+  </table>
+</body>
+</html>`;
+};
 
 export default buildHtmlDocument;

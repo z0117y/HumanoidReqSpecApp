@@ -11,8 +11,8 @@ export function toSlug(text) {
     .toLowerCase()
     .trim()
     .replace(/[\s_]+/g, '-')       // Replace spaces and underscores with hyphens
-    .replace(/[^\w\-]+/g, '')      // Remove non-word characters except hyphens
-    .replace(/\-\-+/g, '-')        // Replace multiple consecutive hyphens
+    .replace(/[^\w-]+/g, '')       // Remove non-word characters except hyphens
+    .replace(/--+/g, '-')          // Replace multiple consecutive hyphens
     .replace(/^-+/, '')            // Trim hyphens from start
     .replace(/-+$/, '');           // Trim hyphens from end
 }
@@ -131,7 +131,7 @@ export async function resolveProjectByIdentifier(identifier, supabaseClient) {
     if (matchedByPrefix) return { data: matchedByPrefix, error: null };
 
     // 5. Decoded title match (in case URL contains spaces or encoding)
-    const decoded = decodeURIComponent(clean).toLowerCase().replace(/[\-_]/g, ' ');
+    const decoded = decodeURIComponent(clean).toLowerCase().replace(/[-_]/g, ' ');
     const matchedByDecoded = allProjects.filter(p => (p.project_name || '').toLowerCase() === decoded);
     if (matchedByDecoded.length >= 1) return { data: matchedByDecoded[0], error: null };
 

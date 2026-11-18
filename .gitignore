@@ -23,31 +23,18 @@ frontend/dist/
 .cache/
 **/.cache/
 
-# Test exports and generated documents
+# Generated Documents & Local Exports
 exports/
 *.docx
+*.pdf
+*.jp2
 backend/latest_export.html
 backend/*.html
 backend/scratch/
 
-# Academic reports, FYP documents, UAT documents, and report build scripts
-*UAT*
-*uat*
-*Report*
-*report*
-*FYP*
-*fyp*
-docs/reports/
-build_*.py
-update_fyp2*.py
-backend/scripts/generate_fyp2_report_docx.js
-backend/scripts/generate_uat_docx.js
-
-# Large reference PDFs and heavy binary assets (Keep repo lightweight)
-*.pdf
-*.jp2
-extracted_diagrams/
-Example Report/
+# Local Scripts & Utilities
+scripts/
+*.py
 
 # Logs
 logs/

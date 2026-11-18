@@ -212,7 +212,7 @@ export default function RequirementAIBadge({
             type="button"
             onClick={handleToggle}
             className="flex items-center justify-center w-6 h-6 rounded-full bg-emerald-50/90 dark:bg-emerald-950/90 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800 hover:scale-110 transition shadow-2xs cursor-pointer"
-            title="IEEE 29148 Compliant (100% Quality Score)"
+            title="ISO/IEC/IEEE 29148 Compliant"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
           </button>
