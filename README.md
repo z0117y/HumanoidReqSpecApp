@@ -152,7 +152,7 @@ Inside the **Project View**, the workspace is divided into intuitive tabs:
 #### B. Editing Narratives (Rich Text)
 - Click any section in the tree to open its editor.
 - Use the WYSIWYG editor toolbar to format headers, bold/italic text, bullet points, hyperlinks, and insert technical diagrams or sequence charts with captions.
-- Changes auto-save or can be committed using the **Save Changes** button.
+- Changes auto-save periodically, or can be instantly committed using the **Save Changes** button or keyboard shortcut (**Ctrl+S** / **Cmd+S**). An interactive status badge in the header displays live state with error detection and one-click retry.
 
 #### C. Entering Structured Requirements
 - Below the narrative editor, locate the **Requirements Table**.
@@ -193,6 +193,8 @@ Navigate to the front-matter tabs in Project View:
 3. **Traceability Indicators**:
    - Check coverage status and identify any orphan requirements that lack forward or backward linkages.
    - Filter by requirement level or search for specific requirement IDs.
+4. **Dedicated RTM PDF Export**:
+   - Click the **Export PDF** button on the RTM toolbar to generate an instant, publication-ready Landscape A4 PDF of the full traceability matrix (matching Table 2.1 specifications) directly in the browser.
 
 ---
 
@@ -249,7 +251,7 @@ Navigate to the front-matter tabs in Project View:
 ---
 
 ### Database Setup (Supabase)
-For complete details, refer to the [Database Setup Guide](docs/DATABASE_SETUP.md).
+For complete details, refer to the [Database Setup Guide](DATABASE_SETUP.md).
 
 1. Log in to your [Supabase Dashboard](https://supabase.com/dashboard) and click **New Project**.
 2. Navigate to the **SQL Editor** in your Supabase project.
@@ -308,60 +310,48 @@ For complete details, refer to the [Database Setup Guide](docs/DATABASE_SETUP.md
 ```text
 HumanoidReqSpecApp/
 ├── README.md                      # Primary project overview & user guide
+├── DATABASE_SETUP.md              # Step-by-step Supabase database configuration guide
 ├── supabase_schema.sql            # Master Supabase DDL (schema, tables, RLS policies)
-├── .gitignore                     # Git ignore rules for node_modules, credentials, and PDFs
+├── .gitignore                     # Clean, standard Git ignore rules
 │
 ├── backend/
 │   ├── server.js                  # Express API server entry point
 │   ├── routes/
 │   │   └── exportRoutes.js        # High-fidelity PDF & DOCX export pipeline
-│   ├── scripts/                   # Utility, migration, and sample seeding scripts
-│   │   ├── README.md              # Script usage instructions
-│   │   ├── supabaseHelper.js      # Safe credential loader for utility scripts
-│   │   └── seed_*.js              # Database population helpers
 │   ├── package.json               # Backend dependencies
 │   └── package-lock.json
 │
-├── frontend/
-│   ├── index.html                 # HTML entry point
-│   ├── vite.config.js             # Vite configuration
-│   ├── tailwind.config.js         # Tailwind CSS styling configuration
-│   ├── .env.example               # Template environment configuration
-│   ├── public/                    # Static assets & handbook diagram figures
-│   ├── src/
-│   │   ├── App.jsx                # Client-side router & main layout
-│   │   ├── main.jsx               # React DOM initialization
-│   │   ├── index.css              # Global styles & design tokens
-│   │   ├── supabaseClient.js      # Initialized Supabase client instance
-│   │   ├── templateSchema.js      # Humanoid-ReqSpec section definitions
-│   │   ├── components/            # Reusable UI components
-│   │   │   ├── BlockEditor.jsx    # Dual-mode narrative & table requirement editor
-│   │   │   ├── TraceabilityMatrix.jsx # RTM visualization component
-│   │   │   ├── TemplateHandbook.jsx   # Live guidelines & handbook drawer
-│   │   │   ├── SignatureModal.jsx # Digital signature & chop modal
-│   │   │   └── JoditEditorComponent.jsx # WYSIWYG editor wrapper
-│   │   ├── pages/                 # Full-page views
-│   │   │   ├── Dashboard.jsx      # Project overview dashboard
-│   │   │   ├── CreateProject.jsx  # New project wizard
-│   │   │   ├── EditProject.jsx    # Project metadata editor
-│   │   │   ├── ProjectView.jsx    # Primary specification editing workspace
-│   │   │   ├── Feedback.jsx       # Collaborative review & comment tracker
-│   │   │   ├── Profile.jsx        # User profile settings
-│   │   │   ├── Login.jsx          # User login
-│   │   │   ├── Register.jsx       # User registration
-│   │   │   └── ForgotPassword.jsx # Password recovery
-│   │   ├── context/               # Global state contexts (AuthContext, ThemeContext)
-│   │   └── utils/                 # Utility helpers & guidelines database
-│   └── package.json
-│
-├── docs/
-│   ├── DATABASE_SETUP.md          # Step-by-step Supabase database configuration guide
-│   ├── reports/                   # Academic thesis reports and project documentation
-│   └── ui-design/                 # UI/UX wireframes and mockups
-│
-├── exports/                       # Generated PDF/DOCX files (git-ignored)
-└── scripts/
-    └── extraction/                # PDF text & guideline extraction utilities
+└── frontend/
+    ├── index.html                 # HTML entry point
+    ├── vite.config.js             # Vite configuration
+    ├── tailwind.config.js         # Tailwind CSS styling configuration
+    ├── .env.example               # Template environment configuration
+    ├── public/                    # Static assets & handbook diagram figures
+    ├── src/
+    │   ├── App.jsx                # Client-side router & main layout
+    │   ├── main.jsx               # React DOM initialization
+    │   ├── index.css              # Global styles & design tokens
+    │   ├── supabaseClient.js      # Initialized Supabase client instance
+    │   ├── templateSchema.js      # Humanoid-ReqSpec section definitions
+    │   ├── components/            # Reusable UI components
+    │   │   ├── BlockEditor.jsx    # Dual-mode narrative & table requirement editor
+    │   │   ├── TraceabilityMatrix.jsx # RTM visualization & Landscape A4 export component
+    │   │   ├── TemplateHandbook.jsx   # Live guidelines & handbook drawer
+    │   │   ├── SignatureModal.jsx # Digital signature & chop modal
+    │   │   └── JoditEditorComponent.jsx # WYSIWYG editor wrapper
+    │   ├── pages/                 # Full-page views
+    │   │   ├── Dashboard.jsx      # Project overview dashboard
+    │   │   ├── CreateProject.jsx  # New project wizard
+    │   │   ├── EditProject.jsx    # Project metadata editor
+    │   │   ├── ProjectView.jsx    # Primary specification editing workspace
+    │   │   ├── Feedback.jsx       # Collaborative review & comment tracker
+    │   │   ├── Profile.jsx        # User profile settings
+    │   │   ├── Login.jsx          # User login
+    │   │   ├── Register.jsx       # User registration
+    │   │   └── ForgotPassword.jsx # Password recovery
+    │   ├── context/               # Global state contexts (AuthContext, ThemeContext)
+    │   └── utils/                 # Document generator, RTM PDF exporter, and guidelines
+    └── package.json
 ```
 
 ---
