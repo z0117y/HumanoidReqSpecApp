@@ -40,7 +40,12 @@ export default function Profile() {
     try {
       const { data: { user: authUser } } = await supabase.auth.getUser();
       if (authUser?.new_email) {
-        setPendingEmail(authUser.new_email);
+        const isCancelled = localStorage.getItem(`cancelled_email_change_${authUser.id}_${authUser.new_email}`);
+        if (!isCancelled) {
+          setPendingEmail(authUser.new_email);
+        } else {
+          setPendingEmail('');
+        }
       } else {
         setPendingEmail('');
       }
@@ -159,6 +164,9 @@ export default function Profile() {
 
       if (error) throw error;
 
+      if (user?.id) {
+        localStorage.removeItem(`cancelled_email_change_${user.id}_${targetEmail}`);
+      }
       setPendingEmail(targetEmail);
       setNewEmailInput('');
       setInfoModal({
@@ -214,8 +222,8 @@ export default function Profile() {
   const handleCancelEmailChange = async () => {
     setIsCancellingEmail(true);
     try {
-      if (user?.email) {
-        await supabase.auth.updateUser({ email: user.email });
+      if (user?.id && pendingEmail) {
+        localStorage.setItem(`cancelled_email_change_${user.id}_${pendingEmail}`, 'true');
       }
       setPendingEmail('');
       setNewEmailInput('');
