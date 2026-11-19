@@ -19,6 +19,7 @@ export default function Profile() {
   // Email change & verification states
   const [newEmailInput, setNewEmailInput] = useState('');
   const [isSendingEmailLink, setIsSendingEmailLink] = useState(false);
+  const [isCancellingEmail, setIsCancellingEmail] = useState(false);
   const [pendingEmail, setPendingEmail] = useState('');
   const [notification, setNotification] = useState(null); // { type: 'success' | 'error' | 'info', message: '' }
   const [infoModal, setInfoModal] = useState({ isOpen: false, type: 'reset', title: '', message: '' });
@@ -210,6 +211,24 @@ export default function Profile() {
     }
   };
 
+  const handleCancelEmailChange = async () => {
+    setIsCancellingEmail(true);
+    try {
+      if (user?.email) {
+        await supabase.auth.updateUser({ email: user.email });
+      }
+      setPendingEmail('');
+      setNewEmailInput('');
+      showNotification('info', 'Email change request cancelled.');
+    } catch (err) {
+      console.error('Error cancelling email change:', err);
+      setPendingEmail('');
+      showNotification('info', 'Email change request cancelled.');
+    } finally {
+      setIsCancellingEmail(false);
+    }
+  };
+
   const handleResetPassword = async () => {
     setIsSendingReset(true);
     try {
@@ -268,31 +287,6 @@ export default function Profile() {
             <span>{notification.message}</span>
           </div>
           <button type="button" onClick={() => setNotification(null)} className="text-xs opacity-70 hover:opacity-100 cursor-pointer">✕</button>
-        </div>
-      )}
-
-      {/* Pending Email Verification Notice */}
-      {pendingEmail && (
-        <div className="bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
-          <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
-              <Clock className="w-4 h-4" />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-amber-900 dark:text-amber-200">Email Verification In Progress</p>
-              <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 leading-relaxed">
-                Confirmation email sent to <strong className="font-semibold text-amber-950 dark:text-white">{pendingEmail}</strong>. 
-                Please verify through your email inbox to activate the new address.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleResendEmailVerification}
-            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer shadow-2xs"
-          >
-            Resend Email
-          </button>
         </div>
       )}
 
@@ -417,22 +411,33 @@ export default function Profile() {
               </div>
 
               {/* Pending confirmation indicator if active */}
+              {/* Pending Email Notice with Resend and Cancel */}
               {pendingEmail && (
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/80 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs">
                   <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
                     <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                     <span>
-                      Confirmation link active for <strong className="font-bold text-amber-950 dark:text-white">{pendingEmail}</strong>. Check your inbox.
+                      Confirmation email sent to <strong className="font-bold text-amber-950 dark:text-white">{pendingEmail}</strong>. Check your inbox.
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isSendingEmailLink}
-                    onClick={handleResendEmailVerification}
-                    className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-[11px] font-semibold transition shrink-0 cursor-pointer shadow-2xs disabled:opacity-50"
-                  >
-                    {isSendingEmailLink ? 'Resending...' : 'Resend Link'}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSendingEmailLink || isCancellingEmail}
+                      onClick={handleResendEmailVerification}
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-md text-[11px] font-semibold transition shrink-0 cursor-pointer shadow-2xs disabled:opacity-50"
+                    >
+                      {isSendingEmailLink ? 'Resending...' : 'Resend Link'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isCancellingEmail || isSendingEmailLink}
+                      onClick={handleCancelEmailChange}
+                      className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md text-[11px] font-semibold transition shrink-0 cursor-pointer shadow-2xs disabled:opacity-50"
+                    >
+                      {isCancellingEmail ? 'Cancelling...' : 'Cancel Request'}
+                    </button>
+                  </div>
                 </div>
               )}
 
