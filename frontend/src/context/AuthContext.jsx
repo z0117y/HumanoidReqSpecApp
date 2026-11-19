@@ -195,7 +195,7 @@ export const AuthProvider = ({ children }) => {
       },
     });
     if (error) throw error;
-    return true;
+    return data;
   };
 
   const logout = async () => {

@@ -448,6 +448,7 @@ export default function ProjectView() {
   const [disableReason, setDisableReason] = useState('');
   const [disabledSectionsMap, setDisabledSectionsMap] = useState({});
   const [sectionStatusMap, setSectionStatusMap] = useState({});
+  const [customSectionsMeta, setCustomSectionsMeta] = useState({});
   const [editingSectionId, setEditingSectionId] = useState(null);
   const [editingSectionTitle, setEditingSectionTitle] = useState('');
 
@@ -536,6 +537,7 @@ export default function ProjectView() {
       if (bundle.projectBlocks) setProjectBlocks(bundle.projectBlocks);
       if (bundle.disabledSectionsMap) setDisabledSectionsMap(bundle.disabledSectionsMap);
       if (bundle.sectionStatusMap) setSectionStatusMap(bundle.sectionStatusMap);
+      if (bundle.customSectionsMeta) setCustomSectionsMeta(bundle.customSectionsMeta);
       if (bundle.glossaryList) setGlossaryList(bundle.glossaryList);
       if (bundle.acronymsList) setAcronymsList(bundle.acronymsList);
       if (bundle.complianceList) setComplianceList(bundle.complianceList);
@@ -767,9 +769,10 @@ export default function ProjectView() {
           }
         });
 
-        // Check disabled sections map from dbSetup
+        // Check disabled sections and custom section authors from dbSetup
         let loadedDisabledSections = {};
         let loadedSectionStatus = {};
+        let loadedCustomSectionsMeta = {};
         (dbSetup || []).forEach(item => {
           if (item.entry_type === 'Guidance' && item.key === '__DISABLED_SECTIONS__') {
             try {
@@ -781,6 +784,11 @@ export default function ProjectView() {
               loadedSectionStatus = JSON.parse(item.value) || {};
             } catch (e) {}
           }
+          if (item.entry_type === 'Guidance' && item.key === '__CUSTOM_SECTIONS_META__') {
+            try {
+              loadedCustomSectionsMeta = JSON.parse(item.value) || {};
+            } catch (e) {}
+          }
         });
 
         allSections.forEach(s => {
@@ -789,11 +797,16 @@ export default function ProjectView() {
           const path = `${s.section_type}:${s.section_id}`;
           const disInfo = loadedDisabledSections[path];
           const statusInfo = loadedSectionStatus[path] || loadedSectionStatus[s.section_id];
+          const customMeta = loadedCustomSectionsMeta[path] || loadedCustomSectionsMeta[s.section_id];
+
           rebuiltBlocks[s.section_type].push({
             id: s.section_id,
             title: s.title,
             content: s.content || '',
             requirements: reqsGrouped[path] || [],
+            createdBy: customMeta?.createdBy || s.created_by || null,
+            createdById: customMeta?.createdById || s.created_by_id || null,
+            createdAt: customMeta?.createdAt || null,
             disabled: !!disInfo?.disabled,
             disabledBy: disInfo?.disabledBy || null,
             disabledById: disInfo?.disabledById || null,
@@ -923,6 +936,7 @@ export default function ProjectView() {
           projectBlocks: rebuiltBlocks,
           disabledSectionsMap: loadedDisabledSections,
           sectionStatusMap: loadedSectionStatus,
+          customSectionsMeta: loadedCustomSectionsMeta,
           glossaryList,
           acronymsList,
           complianceList,
@@ -1099,6 +1113,41 @@ export default function ProjectView() {
       saveDocMeta({ ...docMeta, sectionsChanged: detected });
     }
 
+    // Extract and track custom section creators
+    const updatedMeta = { ...customSectionsMeta };
+    let metaChanged = false;
+    newBlocks.forEach(b => {
+      const path = `${key}:${b.id}`;
+      if (!isDefaultSection(activeTab, b.id)) {
+        if (b.createdById || b.createdBy) {
+          if (!updatedMeta[path] || updatedMeta[path].createdById !== b.createdById || updatedMeta[path].createdBy !== b.createdBy) {
+            updatedMeta[path] = {
+              createdBy: b.createdBy,
+              createdById: b.createdById,
+              createdAt: b.createdAt || new Date().toISOString()
+            };
+            metaChanged = true;
+          }
+        }
+      }
+    });
+
+    const activeSectionIds = new Set(newBlocks.map(b => b.id));
+    Object.keys(updatedMeta).forEach(p => {
+      if (p.startsWith(`${key}:`)) {
+        const secId = p.split(':')[1];
+        if (!activeSectionIds.has(secId)) {
+          delete updatedMeta[p];
+          metaChanged = true;
+        }
+      }
+    });
+
+    if (metaChanged) {
+      setCustomSectionsMeta(updatedMeta);
+      updateCachedWorkspace(prev => ({ ...prev, customSectionsMeta: updatedMeta }));
+    }
+
     // Save to Supabase asynchronously with live saveStatus notification
     setSaveStatus('saving');
     try {
@@ -1170,6 +1219,26 @@ export default function ProjectView() {
           .insert(reqsToInsert);
         if (reqError) throw reqError;
       }
+
+      // Persist custom sections metadata if any section author was modified or removed
+      if (metaChanged) {
+        await supabase
+          .from('document_setup')
+          .delete()
+          .eq('project_id', id)
+          .eq('entry_type', 'Guidance')
+          .eq('key', '__CUSTOM_SECTIONS_META__');
+
+        await supabase
+          .from('document_setup')
+          .insert([{
+            project_id: id,
+            entry_type: 'Guidance',
+            key: '__CUSTOM_SECTIONS_META__',
+            value: JSON.stringify(updatedMeta)
+          }]);
+      }
+
       notifySaveSuccess();
     } catch (err) {
       console.error('Error persisting tab blocks to database:', err);
@@ -1766,8 +1835,7 @@ export default function ProjectView() {
     // The author who added the section can delete it
     if (user?.id && block.createdById && block.createdById === user.id) return true;
     if (currentUserDisplayName && block.createdBy && currentUserDisplayName.toLowerCase() === block.createdBy.toLowerCase()) return true;
-    // Fallback for legacy custom sections where creator was not tracked
-    if (!block.createdById && !block.createdBy) return true;
+    // Strict RBAC: If creator is untracked or user is another member, only the Project Leader can delete
     return false;
   };
 
@@ -2092,7 +2160,7 @@ export default function ProjectView() {
 
       // Delete old document_setup entries for this project (excluding special metadata keys)
       await supabase.from('document_setup').delete().eq('project_id', id).in('entry_type', ['Glossary', 'Acronym', 'Compliance']);
-      await supabase.from('document_setup').delete().eq('project_id', id).eq('entry_type', 'Guidance').not('key', 'in', '("__REVISION_HISTORY__","__DOC_META__","__DISABLED_SECTIONS__","__SECTION_STATUS__","__VERSION_SNAPSHOTS__","__REQ_COMMENTS__")');
+      await supabase.from('document_setup').delete().eq('project_id', id).eq('entry_type', 'Guidance').not('key', 'in', '("__REVISION_HISTORY__","__DOC_META__","__DISABLED_SECTIONS__","__SECTION_STATUS__","__VERSION_SNAPSHOTS__","__REQ_COMMENTS__","__CUSTOM_SECTIONS_META__")');
 
       const itemsToInsert = [];
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Camera, Save, User, Mail, ShieldCheck, AlertCircle, CheckCircle2, ArrowLeft, RefreshCw, KeyRound, Clock, MessageSquare, ArrowRight, Send } from 'lucide-react';
+import { Camera, Save, User, Mail, ShieldCheck, AlertCircle, CheckCircle2, ArrowLeft, RefreshCw, KeyRound, Clock, MessageSquare, ArrowRight, Send, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 
@@ -21,6 +21,7 @@ export default function Profile() {
   const [isSendingEmailLink, setIsSendingEmailLink] = useState(false);
   const [pendingEmail, setPendingEmail] = useState('');
   const [notification, setNotification] = useState(null); // { type: 'success' | 'error' | 'info', message: '' }
+  const [infoModal, setInfoModal] = useState({ isOpen: false, type: 'reset', title: '', message: '' });
 
   useEffect(() => {
     if (user) {
@@ -136,19 +137,49 @@ export default function Profile() {
 
     setIsSendingEmailLink(true);
     try {
+      // Check if the target email is already registered to another account
+      const { data: existingUser } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('email', targetEmail.toLowerCase())
+        .maybeSingle();
+
+      if (existingUser && existingUser.id !== user?.id) {
+        showNotification('error', 'This email is already registered to another account.');
+        setIsSendingEmailLink(false);
+        return;
+      }
+
+      const origin = (import.meta.env.VITE_SITE_URL || window.location.origin).replace(/\/$/, '');
       const { error } = await supabase.auth.updateUser(
         { email: targetEmail },
-        { emailRedirectTo: `${window.location.origin}/profile` }
+        { emailRedirectTo: `${origin}/profile` }
       );
 
       if (error) throw error;
 
       setPendingEmail(targetEmail);
       setNewEmailInput('');
+      setInfoModal({
+        isOpen: true,
+        type: 'email',
+        title: 'Verification Link Sent',
+        message: `A verification link has been sent to ${targetEmail}. Please check your email inbox and click the confirmation link to update your email address.`
+      });
       showNotification('success', `Verification link sent to ${targetEmail}! Please check your email inbox to confirm.`);
     } catch (err) {
       console.error('Error sending email change link:', err);
-      showNotification('error', err.message || 'Failed to send email verification link.');
+      const msg = err.message || '';
+      if (
+        msg.toLowerCase().includes('already registered') ||
+        msg.toLowerCase().includes('already been registered') ||
+        msg.toLowerCase().includes('unique constraint') ||
+        msg.toLowerCase().includes('already in use')
+      ) {
+        showNotification('error', 'This email is already registered to another account.');
+      } else {
+        showNotification('error', msg || 'Failed to send email verification link.');
+      }
     } finally {
       setIsSendingEmailLink(false);
     }
@@ -158,11 +189,18 @@ export default function Profile() {
     if (!pendingEmail) return;
     setIsSendingEmailLink(true);
     try {
+      const origin = (import.meta.env.VITE_SITE_URL || window.location.origin).replace(/\/$/, '');
       const { error } = await supabase.auth.updateUser(
         { email: pendingEmail },
-        { emailRedirectTo: `${window.location.origin}/profile` }
+        { emailRedirectTo: `${origin}/profile` }
       );
       if (error) throw error;
+      setInfoModal({
+        isOpen: true,
+        type: 'email',
+        title: 'Verification Link Resent',
+        message: `A verification link has been resent to ${pendingEmail}. Please check your email inbox.`
+      });
       showNotification('success', `Verification link resent to ${pendingEmail}! Check your inbox.`);
     } catch (err) {
       console.error('Error resending email link:', err);
@@ -175,10 +213,17 @@ export default function Profile() {
   const handleResetPassword = async () => {
     setIsSendingReset(true);
     try {
+      const origin = (import.meta.env.VITE_SITE_URL || window.location.origin).replace(/\/$/, '');
       const { error } = await supabase.auth.resetPasswordForEmail(user?.email, {
-        redirectTo: `${window.location.origin}/reset-password`,
+        redirectTo: `${origin}/reset-password`,
       });
       if (error) throw error;
+      setInfoModal({
+        isOpen: true,
+        type: 'reset',
+        title: 'Password Reset Link Sent',
+        message: `A secure password reset link has been dispatched to ${user?.email}. Please check your email inbox and follow the instructions to reset your password.`
+      });
       showNotification('success', `Password reset instructions sent to ${user?.email}!`);
     } catch (err) {
       console.error('Error sending reset link:', err);
@@ -189,7 +234,8 @@ export default function Profile() {
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5 animate-fade-in-up pb-12">
+    <>
+      <div className="max-w-3xl mx-auto space-y-5 animate-fade-in-up pb-12">
       {/* Header bar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -514,5 +560,53 @@ export default function Profile() {
         </div>
       </form>
     </div>
-  );
+
+    {/* Security Link Confirmation Modal (Outside animated container for full-screen backdrop blur) */}
+    {infoModal.isOpen && (
+      <div 
+        className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+        onClick={() => setInfoModal({ isOpen: false, type: 'reset', title: '', message: '' })}
+      >
+        <div 
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-200"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                {infoModal.type === 'reset' ? <KeyRound className="w-5 h-5" /> : <Mail className="w-5 h-5" />}
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">{infoModal.title}</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Security Notification</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInfoModal({ isOpen: false, type: 'reset', title: '', message: '' })}
+              className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg transition cursor-pointer"
+              title="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-100 dark:border-slate-800">
+            {infoModal.message}
+          </p>
+
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={() => setInfoModal({ isOpen: false, type: 'reset', title: '', message: '' })}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs shadow-xs transition cursor-pointer"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>
+);
 }
