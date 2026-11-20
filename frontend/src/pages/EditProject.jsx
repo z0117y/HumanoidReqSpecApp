@@ -541,7 +541,7 @@ export default function EditProject() {
   };
 
   const handleDelete = async () => {
-    if (window.confirm('Are you sure you want to delete this project?')) {
+    if (window.confirm('Are you sure you want to delete this project? All associated specification blocks, requirements, and comments will be permanently removed.')) {
       try {
         const { error } = await supabase
           .from('projects')

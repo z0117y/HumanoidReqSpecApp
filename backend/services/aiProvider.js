@@ -307,11 +307,11 @@ async function generateStructuredAudit({
 }) {
   const chain = getFailoverChain(runtimeProvider, runtimeApiKey);
 
-  const systemPrompt = `You are RoboSpec Agent, an autonomous Requirements Engineering Quality Auditor for Humanoid Robots complying with ISO/IEC/IEEE 29148 and ISO 13482 (Robotics Safety).
+  const systemPrompt = `You are HumanoidReqSpec Copilot, an autonomous Requirements Engineering Quality Auditor for Humanoid Robots complying with ISO/IEC/IEEE 29148 and ISO 13482 (Robotics Safety).
 Analyze the given requirement entered into a specific section of a multi-level Humanoid Robot Specification.
 
 Evaluate against IEEE 29148 criteria:
-1. Ambiguity & Quality Smells: Check for subjective, non-verifiable words (e.g. fast, user-friendly, robust, approximately, sufficient, adequate, easy, flexible).
+1. Ambiguity & Quality Defects: Check for subjective, non-verifiable words (e.g. fast, user-friendly, robust, approximately, sufficient, adequate, easy, flexible).
 2. Verification Method (V&V): Ensure the V&V method (Inspection, Test, Demonstration, Analysis) matches the claim (e.g. numerical rates and speed require 'B: Test', not 'A: Inspection').
 3. Level Fit & Abstraction Scope (IEEE 29148 Hierarchy):
    Humanoid Robot Specifications are strictly stratified across 4 distinct levels:

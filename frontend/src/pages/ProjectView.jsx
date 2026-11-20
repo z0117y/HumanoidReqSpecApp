@@ -1824,6 +1824,72 @@ export default function ProjectView() {
     };
   }, [projectBlocks, exportOptions, sectionStatusMap]);
 
+  // ── Pre-Export Traceability & AI Quality Diagnostics ───
+  const exportQualityDiagnostics = useMemo(() => {
+    const selectedKeys = [];
+    if (exportOptions.BusinessRS) selectedKeys.push('BusinessRS');
+    if (exportOptions.StakeholderRS) selectedKeys.push('StakeholderRS');
+    if (exportOptions.SystemRS) selectedKeys.push('SystemRS');
+    if (exportOptions.SoftwareRS) selectedKeys.push('SoftwareRS');
+
+    const allReqs = [];
+    selectedKeys.forEach(k => {
+      const blocks = projectBlocks[k] || [];
+      blocks.forEach(b => {
+        if (!b.disabled) {
+          (b.requirements || []).forEach(r => {
+            if (r.reqId) {
+              allReqs.push({
+                ...r,
+                moduleKey: k,
+                _sectionId: b.id,
+                _sectionTitle: b.title
+              });
+            }
+          });
+        }
+      });
+    });
+
+    const allReqIds = new Set(allReqs.map(r => r.reqId));
+
+    // Downstream requirements (non-BR): require a parent linkage under RTM rules
+    const downstream = allReqs.filter(r => {
+      const cat = (r.reqId || '').toUpperCase();
+      const sId = String(r._sectionId || '');
+      return !cat.startsWith('BR_') && !cat.startsWith('BR') && !sId.startsWith('3.');
+    });
+
+    // 1. Unlinked / Orphan Requirements (missing parent linkage)
+    const orphanList = downstream.filter(r => !r.linkage || !r.linkage.trim());
+
+    // 2. Broken linkages (parent linkage specifies a reqId that does not exist in project)
+    const brokenList = allReqs.filter(r => r.linkage && r.linkage.trim() && !allReqIds.has(r.linkage.trim()));
+
+    // 3. AI Quality Smells (from projectIssues in active sections)
+    const activeSectionIdSet = new Set();
+    selectedKeys.forEach(k => {
+      (projectBlocks[k] || []).forEach(b => {
+        if (!b.disabled) activeSectionIdSet.add(b.id);
+      });
+    });
+
+    const relevantAiIssues = (projectIssues || []).filter(item => activeSectionIdSet.has(item.sectionId));
+    const levelFitIssues = relevantAiIssues.filter(item => 
+      (item.auditData?.issues || []).some(iss => iss.type === 'level_mismatch' || /appropriate for (system|software|business|stakeholder)|belongs in section|level mismatch/i.test(iss.message || ''))
+    );
+    const otherQualityIssues = relevantAiIssues.filter(item => !levelFitIssues.includes(item));
+
+    return {
+      allReqs,
+      orphanList,
+      brokenList,
+      levelFitIssues,
+      otherQualityIssues,
+      totalGapsCount: orphanList.length + brokenList.length + levelFitIssues.length
+    };
+  }, [projectBlocks, exportOptions, projectIssues]);
+
 
   // ── Delete a section with confirmation & Creator-Only Permissions ───
   const canDeleteSection = (block) => {
@@ -4392,29 +4458,49 @@ export default function ProjectView() {
               </div>
 
               {/* Metric Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Template Sections</div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">{templateAuditMetrics.totalCount}</div>
-                  <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">Across selected modules</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Template Sections</div>
+                  <div className="text-base font-bold text-slate-900 dark:text-white mt-1">{templateAuditMetrics.totalCount}</div>
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">Across modules</div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Marked Completed</div>
-                  <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-1">{templateAuditMetrics.completedList.length}</div>
-                  <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 font-medium">Marked Done by authors</div>
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Completed</div>
+                  <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-1">{templateAuditMetrics.completedList.length}</div>
+                  <div className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 font-medium truncate">Marked Done</div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Blank / Incomplete</div>
-                  <div className="text-lg font-bold text-amber-600 dark:text-amber-400 mt-1">{templateAuditMetrics.blankList.length}</div>
-                  <div className="text-[11px] text-amber-600/80 dark:text-amber-400/80 mt-0.5 font-medium">No text or requirements</div>
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Blank / Incomplete</div>
+                  <div className={`text-base font-bold mt-1 ${templateAuditMetrics.blankList.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300'}`}>{templateAuditMetrics.blankList.length}</div>
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">No requirements</div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Disabled Sections</div>
-                  <div className="text-lg font-bold text-purple-600 dark:text-purple-400 mt-1">{templateAuditMetrics.disabledList.length}</div>
-                  <div className="text-[11px] text-purple-600/80 dark:text-purple-400/80 mt-0.5 font-medium">Excluded with reason</div>
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Disabled</div>
+                  <div className="text-base font-bold text-purple-600 dark:text-purple-400 mt-1">{templateAuditMetrics.disabledList.length}</div>
+                  <div className="text-[10px] text-purple-600/80 dark:text-purple-400/80 mt-0.5 font-medium truncate">Excluded</div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">RTM Orphan Links</div>
+                  <div className={`text-base font-bold mt-1 ${exportQualityDiagnostics.orphanList.length + exportQualityDiagnostics.brokenList.length > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {exportQualityDiagnostics.orphanList.length + exportQualityDiagnostics.brokenList.length}
+                  </div>
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+                    {exportQualityDiagnostics.orphanList.length + exportQualityDiagnostics.brokenList.length > 0 ? 'Missing parent' : 'All linked'}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Level Mismatches</div>
+                  <div className={`text-base font-bold mt-1 ${exportQualityDiagnostics.levelFitIssues.length > 0 ? 'text-purple-600 dark:text-purple-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                    {exportQualityDiagnostics.levelFitIssues.length}
+                  </div>
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 truncate">
+                    {exportQualityDiagnostics.levelFitIssues.length > 0 ? 'Wrong level' : 'All levels fit'}
+                  </div>
                 </div>
               </div>
 
@@ -4483,10 +4569,112 @@ export default function ProjectView() {
                 </div>
               )}
 
-              {templateAuditMetrics.blankList.length === 0 && templateAuditMetrics.disabledList.length === 0 && (
+              {/* RTM Traceability Gaps List */}
+              {(exportQualityDiagnostics.orphanList.length > 0 || exportQualityDiagnostics.brokenList.length > 0) && (
+                <div className="bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-900 dark:text-rose-200">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                    <span>RTM Traceability Notice: Unlinked Requirements ({exportQualityDiagnostics.orphanList.length + exportQualityDiagnostics.brokenList.length})</span>
+                  </div>
+                  <p className="text-[11px] text-rose-800 dark:text-rose-300 leading-relaxed">
+                    The following requirements in Stakeholder, System, or Software specifications do not have a parent linkage in the Requirements Traceability Matrix (RTM). Exported documents will display unlinked gaps in Table 2.1.
+                  </p>
+                  <div className="divide-y divide-rose-200/60 dark:divide-rose-900/40 max-h-48 overflow-y-auto pr-1 bg-white/70 dark:bg-slate-900/60 rounded-lg p-2.5 border border-rose-200/50 dark:border-rose-900/50">
+                    {exportQualityDiagnostics.orphanList.map(item => (
+                      <div key={`orphan:${item._sectionId}:${item.reqId}`} className="py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="truncate">
+                          <span className="font-bold text-rose-700 dark:text-rose-400 font-mono">{item.reqId}</span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 ml-2">Section {item._sectionId} ({item.moduleKey}):</span>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 italic truncate mt-0.5">
+                            &ldquo;{(item.description || '').slice(0, 90)}&rdquo;
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setActiveTab(formatTabName(item.moduleKey));
+                            setActiveSectionId(item._sectionId);
+                            setViewMode('editor');
+                          }}
+                          className="text-[11px] text-rose-700 dark:text-rose-400 hover:text-rose-900 dark:hover:text-rose-200 font-bold shrink-0 cursor-pointer underline"
+                        >
+                          Link in Section &rarr;
+                        </button>
+                      </div>
+                    ))}
+                    {exportQualityDiagnostics.brokenList.map(item => (
+                      <div key={`broken:${item._sectionId}:${item.reqId}`} className="py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-rose-700 dark:text-rose-400 font-mono">{item.reqId}</span>
+                          <span className="text-[11px] text-rose-800 dark:text-rose-300 ml-2 font-medium">Broken Parent Reference: target &quot;{item.linkage}&quot; not found</span>
+                        </div>
+                        <button
+                          onClick={() => {
+                            setActiveTab(formatTabName(item.moduleKey));
+                            setActiveSectionId(item._sectionId);
+                            setViewMode('editor');
+                          }}
+                          className="text-[11px] text-rose-700 dark:text-rose-400 hover:text-rose-900 dark:hover:text-rose-200 font-bold shrink-0 cursor-pointer underline"
+                        >
+                          Fix Link &rarr;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Requirement Specification Level Mismatches List */}
+              {exportQualityDiagnostics.levelFitIssues.length > 0 && (
+                <div className="bg-purple-50/60 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-purple-900 dark:text-purple-200">
+                    <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                    <span>Requirement Specification Level Mismatches ({exportQualityDiagnostics.levelFitIssues.length})</span>
+                  </div>
+                  <p className="text-[11px] text-purple-800 dark:text-purple-300 leading-relaxed">
+                    The following requirements are placed at the wrong specification level or span multiple abstraction levels (e.g. software algorithm inside a business section).
+                  </p>
+                  <div className="divide-y divide-purple-200/60 dark:divide-purple-900/40 max-h-48 overflow-y-auto pr-1 bg-white/70 dark:bg-slate-900/60 rounded-lg p-2.5 border border-purple-200/50 dark:border-purple-900/50">
+                    {exportQualityDiagnostics.levelFitIssues.map(item => (
+                      <div key={`levelfit:${item.sectionId}:${item.reqId}`} className="py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <strong className="text-purple-700 dark:text-purple-300 font-mono">{item.reqId}</strong>
+                            <span className="text-[10px] text-slate-500 font-mono">in Section {item.sectionId}</span>
+                            {item.auditData?.suggestedLevel && (
+                              <span className="text-[10px] font-bold text-purple-800 dark:text-purple-300 bg-purple-100 dark:bg-purple-900/70 px-1.5 py-0.5 rounded">
+                                &rarr; {item.auditData.suggestedLevel}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 italic mt-0.5">
+                            &ldquo;{(item.description || '').slice(0, 90)}&rdquo;
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => {
+                            handleNavigateToSection(item.sectionId);
+                            if (typeof setCopilotInitialTab === 'function') setCopilotInitialTab('issues');
+                            if (typeof setIsCopilotOpen === 'function') setIsCopilotOpen(true);
+                          }}
+                          className="text-[11px] text-purple-700 dark:text-purple-400 hover:text-purple-900 dark:hover:text-purple-200 font-bold shrink-0 cursor-pointer underline"
+                        >
+                          Review with AI &rarr;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* All Compliant State */}
+              {templateAuditMetrics.blankList.length === 0 && 
+               templateAuditMetrics.disabledList.length === 0 && 
+               exportQualityDiagnostics.orphanList.length === 0 && 
+               exportQualityDiagnostics.brokenList.length === 0 && 
+               exportQualityDiagnostics.levelFitIssues.length === 0 && (
                 <div className="bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl p-3.5 flex items-center gap-3 text-xs text-emerald-900 dark:text-emerald-200 font-medium">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>All template sections in the selected specification modules are populated and compliant with the Humanoid-ReqSpec-Template.</span>
+                  <span>All template sections are populated, RTM traceability links are complete, and IEEE 29148 specification levels are satisfied.</span>
                 </div>
               )}
             </div>
@@ -5008,6 +5196,35 @@ export default function ProjectView() {
                                         <span className="truncate max-w-[50px]">{userInThisSection.userName.split(' ')[0]}</span>
                                       </span>
                                     )}
+                                    {/* AI Quality / Level Fit Smells Indicator */}
+                                    {(() => {
+                                      const secAiIssues = (projectIssues || []).filter(item => item.sectionId === block.id);
+                                      if (secAiIssues.length === 0) return null;
+                                      const hasLevelMismatch = secAiIssues.some(item => 
+                                        (item.auditData?.issues || []).some(iss => iss.type === 'level_mismatch' || /appropriate for (system|software|business|stakeholder)|belongs in section|level mismatch/i.test(iss.message || ''))
+                                      );
+                                      return (
+                                        <button 
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setActiveSectionId(block.id);
+                                            setViewMode('editor');
+                                            if (typeof setCopilotInitialTab === 'function') setCopilotInitialTab('issues');
+                                            if (typeof setIsCopilotOpen === 'function') setIsCopilotOpen(true);
+                                          }}
+                                          className={`inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full border transition cursor-pointer hover:scale-105 ${
+                                            hasLevelMismatch
+                                              ? 'bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border-purple-300 dark:border-purple-700'
+                                              : 'bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                          }`}
+                                          title={`${secAiIssues.length} AI Quality / IEEE 29148 Issue(s) detected in Section ${block.displayNumber || block.id}. Click to view & fix.`}
+                                        >
+                                          <Sparkles className="w-2.5 h-2.5 text-purple-600 dark:text-purple-400" />
+                                          <span>{secAiIssues.length}</span>
+                                        </button>
+                                      );
+                                    })()}
                                     {totalComments > 0 && (() => {
                                       const allSecComments = [
                                         ...secComments,
@@ -6626,7 +6843,7 @@ export default function ProjectView() {
               setIsCopilotOpen(true);
             }}
             className="group relative flex items-center justify-center w-14 h-14 rounded-full bg-gradient-to-tr from-indigo-600 via-indigo-700 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-xl hover:shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200 cursor-pointer"
-            title="Open RoboSpec AI Copilot & Document Quality Center"
+            title="Open HumanoidReqSpec Copilot & Document Quality Center"
           >
             <Bot className="w-6 h-6 transition-transform group-hover:scale-110" />
             
@@ -6640,7 +6857,7 @@ export default function ProjectView() {
         </div>
       )}
 
-      {/* RoboSpec AI Copilot Drawer */}
+      {/* HumanoidReqSpec Copilot Drawer */}
       <AICopilotDrawer
         isOpen={isCopilotOpen}
         onClose={() => setIsCopilotOpen(false)}

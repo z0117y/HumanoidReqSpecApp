@@ -692,9 +692,9 @@ export default function AICopilotDrawer({
               <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-6 h-6" />
               </div>
-              <h4 className="font-bold text-sm text-slate-800 dark:text-white">Zero Quality Smells!</h4>
+              <h4 className="font-bold text-sm text-slate-800 dark:text-white">Zero Quality Defects Detected!</h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                All authored requirements adhere to verifiable EARS phrasing, appropriate V&amp;V methods, and parent linkages.
+                All authored requirements satisfy verifiable EARS syntax, IEEE 29148 specification level boundaries, and appropriate V&amp;V methods.
               </p>
             </div>
           ) : (
@@ -758,7 +758,7 @@ export default function AICopilotDrawer({
                           <div>
                             {isLevel && (
                               <span className="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-purple-100 dark:bg-purple-900 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800 mr-1.5">
-                                Level Fit
+                                Level Mismatch
                               </span>
                             )}
                             {iss.flaggedWord && iss.flaggedWord !== 'None' && (

@@ -39,7 +39,7 @@ export default function ForgotPassword() {
           <div className="text-center mb-8">
             <h2 className="text-3xl font-bold text-gray-900 mb-2">Reset password</h2>
             <p className="text-sm text-gray-600 px-4 mb-4">
-              Enter you email and we'll send you a link to reset your password.
+              Enter your email and we'll send you a link to reset your password.
             </p>
             {error && (
               <div className="bg-red-50 text-red-600 text-xs p-3 rounded-lg border border-red-100 font-medium text-center">

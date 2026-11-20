@@ -200,7 +200,7 @@ export default function RequirementAIBadge({
         {status === 'scanning' && (
           <span
             className="flex items-center justify-center w-6 h-6 rounded-full bg-indigo-50/90 dark:bg-indigo-950/90 text-indigo-500 border border-indigo-200/80 dark:border-indigo-800 shadow-2xs animate-pulse"
-            title="RoboSpec AI verifying IEEE 29148..."
+            title="HumanoidReqSpec Copilot verifying IEEE 29148..."
           >
             <Sparkles className="w-3.5 h-3.5 animate-spin" />
           </span>
@@ -252,7 +252,7 @@ export default function RequirementAIBadge({
                 <Sparkles className="w-4 h-4" />
               </div>
               <div>
-                <h4 className="font-bold text-slate-800 dark:text-white text-xs">RoboSpec Quality Audit</h4>
+                <h4 className="font-bold text-slate-800 dark:text-white text-xs">HumanoidReqSpec Quality Audit</h4>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">
                   ISO/IEC/IEEE 29148 Standard Check
                 </p>
@@ -288,7 +288,7 @@ export default function RequirementAIBadge({
             <div className="p-3 rounded-xl border border-emerald-200/90 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 flex items-center gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div className="text-[11px] leading-relaxed">
-                <span className="font-bold">Specification Clean &amp; Verifiable.</span> This requirement satisfies ISO/IEC/IEEE 29148 standards and EARS syntax with zero quality smells.
+                <span className="font-bold">Specification Clean &amp; Verifiable.</span> This requirement satisfies ISO/IEC/IEEE 29148 standards and EARS syntax with zero quality defects.
               </div>
             </div>
           )}
@@ -311,7 +311,7 @@ export default function RequirementAIBadge({
                     <div className="flex items-center gap-1.5">
                       <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${isLevel ? 'text-purple-600 dark:text-purple-400' : 'text-amber-600 dark:text-amber-400'}`} />
                       <span className="font-bold text-[10px] uppercase tracking-wider">
-                        {isLevel ? 'Level Fit Smell' :
+                        {isLevel ? 'Level Mismatch' :
                          iss.type === 'ambiguity' ? 'Ambiguous Term' : 
                          iss.type === 'vv_mismatch' ? 'V&V Mismatch' : 'Traceability Gap'}
                       </span>
@@ -350,7 +350,7 @@ export default function RequirementAIBadge({
             const effectiveStatus = auditData.levelFitStatus || (
               levelIssue?.message?.toLowerCase().includes('rather than the \'how\'') || levelIssue?.message?.toLowerCase().includes('derived from')
                 ? 'Belongs to Another Level'
-                : 'Level Fit Recommendation'
+                : 'Level Mismatch'
             );
 
             if (!effectiveSuggestedLevel && !auditData.suggestedLevel && (!auditData.levelFitStatus || auditData.levelFitStatus === 'Fits Current Level')) {
@@ -360,14 +360,14 @@ export default function RequirementAIBadge({
             return (
               <div className="p-2.5 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 space-y-1">
                 <div className="text-[10px] font-bold uppercase tracking-wider flex items-center justify-between">
-                  <span>IEEE 29148 Level Fit:</span>
+                  <span>Specification Level:</span>
                   <span className="px-1.5 py-0.5 rounded bg-purple-200/80 dark:bg-purple-900 font-mono text-[9px]">
                     {effectiveStatus}
                   </span>
                 </div>
                 {effectiveSuggestedLevel && (
                   <div className="text-[11px]">
-                    Suggested Level: <span className="font-bold text-purple-700 dark:text-purple-300">{effectiveSuggestedLevel}</span>
+                    Recommended Level: <span className="font-bold text-purple-700 dark:text-purple-300">{effectiveSuggestedLevel}</span>
                   </div>
                 )}
               </div>

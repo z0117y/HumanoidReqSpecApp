@@ -120,7 +120,7 @@ async function chatCopilot({
 
   const cleanNarrative = (sectionContent || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
-  const systemPrompt = `You are RoboSpec Copilot, an expert Requirements & Systems Engineering assistant for Humanoid Robotics conforming to ISO/IEC/IEEE 29148:2018 and ISO 13482:2014 standards.
+  const systemPrompt = `You are HumanoidReqSpec Copilot, an expert Requirements & Systems Engineering assistant for Humanoid Robotics conforming to ISO/IEC/IEEE 29148:2018 and ISO 13482:2014 standards.
 You assist robotics engineers in drafting, auditing, and refining BOTH Section Narrative Content (rich-text descriptions, background, operational context) and Granular Requirements Tables.
 
 Current Context:
