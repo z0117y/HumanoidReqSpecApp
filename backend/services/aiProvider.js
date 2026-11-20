@@ -94,6 +94,55 @@ function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelin
     suggestedParentLink = '';
   }
 
+  // Level Fit Check (ISO/IEC/IEEE 29148 hierarchy)
+  let suggestedLevel = null;
+  let levelFitStatus = 'Fits Current Level';
+
+  const secStr = String(sectionId || '');
+  const reqIdStr = String(requirement?.reqId || '');
+  const isBusinessLevel = secStr.startsWith('3.') || reqIdStr.startsWith('BR_');
+  const isStakeholderLevel = secStr.startsWith('4.') || reqIdStr.startsWith('StkR_');
+  const isSoftwareLevel = secStr.startsWith('6.') || reqIdStr.startsWith('SwR_');
+
+  // Software implementation signals
+  const softwareSignals = /\b(ros2|dds|kalman|slam|algorithm|algorithms|kinematics|api|rest|endpoint|socket|json|sql|database|firmware|middleware|driver|tcp\/ip|udp|buffer|class|node|nodes|topic|topics|pubsub)\b/i;
+  // Business ROI / Commercial signals
+  const businessSignals = /\b(roi|revenue|operating cost|operating expenses|profit|margin|sales|market share|commercial launch|ticket sales|capex|opex|cost reduction)\b/i;
+
+  const hasSoftwareSignals = softwareSignals.test(desc);
+  const hasBusinessSignals = businessSignals.test(desc);
+
+  // Check for conflated / mixed-level requirement ("fits no single level")
+  if (hasBusinessSignals && hasSoftwareSignals) {
+    levelFitStatus = 'Spans Multiple Levels (Decompose)';
+    issues.push({
+      type: 'level_mismatch',
+      severity: 'high',
+      flaggedWord: desc.match(softwareSignals)?.[0] || 'Mixed Levels',
+      message: 'This requirement spans multiple abstraction levels (Business ROI and Software Architecture). Under ISO/IEC/IEEE 29148, decompose it into separate requirements at Level 1 and Level 4.'
+    });
+  } else if ((isBusinessLevel || isStakeholderLevel) && hasSoftwareSignals) {
+    levelFitStatus = 'Belongs to Another Level';
+    suggestedLevel = 'Software Requirements Specification (Section 6)';
+    const flagged = desc.match(softwareSignals)?.[0] || 'Software Term';
+    issues.push({
+      type: 'level_mismatch',
+      severity: 'medium',
+      flaggedWord: flagged,
+      message: `Specifies internal software implementation details ('${flagged}'). Under IEEE 29148, software architecture belongs in Level 4: Section 6 (Software Requirements Specification).`
+    });
+  } else if (isSoftwareLevel && hasBusinessSignals) {
+    levelFitStatus = 'Belongs to Another Level';
+    suggestedLevel = 'Business Requirements Specification (Section 3)';
+    const flagged = desc.match(businessSignals)?.[0] || 'Business Term';
+    issues.push({
+      type: 'level_mismatch',
+      severity: 'medium',
+      flaggedWord: flagged,
+      message: `Specifies high-level business goals or commercial ROI ('${flagged}'). Under IEEE 29148, business objectives belong in Level 1: Section 3 (Business Requirements Specification).`
+    });
+  }
+
   // Generate EARS-compliant rewrite
   let suggestedRewrite = desc;
   if (issues.length > 0 && desc.length > 0) {
@@ -121,6 +170,8 @@ function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelin
     suggestedRewrite,
     suggestedVnV,
     suggestedParentLink,
+    suggestedLevel,
+    levelFitStatus,
     explanation: isCompliant 
       ? 'Requirement adheres to standard IEEE 29148 verifiable phrasing.'
       : 'Identified non-verifiable terms and recommended EARS-compliant specifications.'
@@ -262,8 +313,21 @@ Analyze the given requirement entered into a specific section of a multi-level H
 Evaluate against IEEE 29148 criteria:
 1. Ambiguity & Quality Smells: Check for subjective, non-verifiable words (e.g. fast, user-friendly, robust, approximately, sufficient, adequate, easy, flexible).
 2. Verification Method (V&V): Ensure the V&V method (Inspection, Test, Demonstration, Analysis) matches the claim (e.g. numerical rates and speed require 'B: Test', not 'A: Inspection').
-3. EARS Syntax Rewrite: Rewrite the requirement into formal EARS syntax ("The [Sub-system] shall [action] [under conditions/triggers]") with explicit quantitative bounds.
-4. Traceability Link: Suggest the most appropriate parent requirement ID from the provided parent candidates. CRITICAL HIERARCHY RULE: Business Requirements (BR_ prefix or Section 3) are the ROOT level of the specification hierarchy and NEVER have parent requirements. NEVER suggest a parent link for a BR requirement, and NEVER flag a BR requirement as an orphan.
+3. Level Fit & Abstraction Scope (IEEE 29148 Hierarchy):
+   Humanoid Robot Specifications are strictly stratified across 4 distinct levels:
+   - Level 1: Business Requirements (Section 3 / BR_): Organizational goals, business ROI, operating cost/expenses, visitor capacity, commercial constraints.
+   - Level 2: Stakeholder Requirements (Section 4 / StkR_): Tourist, operator, and visitor needs, human-robot interaction, operating environment from user perspective.
+   - Level 3: System Requirements (Section 5 / SyR_): Whole-system cyber-physical capabilities, locomotion, payload, battery runtime, physical dimensions, hardware safety.
+   - Level 4: Software Requirements (Section 6 / SwR_): Software architecture, algorithms (SLAM, path planning, kinematics), ROS2 nodes/topics, communication protocols, latency, data pipelines.
+   
+   RULE FOR LEVEL FIT:
+   - Check if the requirement's semantic intent matches the current section's abstraction level.
+   - If a requirement describes low-level software implementation/algorithms in Section 3 or 4, flag it with issue type "level_mismatch" and recommend Section 6 (Software Requirements Specification).
+   - If a requirement describes high-level business ROI or profit in Section 5 or 6, flag it with issue type "level_mismatch" and recommend Section 3 (Business Requirements Specification).
+   - If a requirement conflates multiple levels into one statement ("fits no single level", e.g., combining business ROI with a specific software algorithm in one sentence), flag it with issue type "level_mismatch", explain that it spans multiple levels, and recommend decomposing it into separate requirements at the respective levels.
+   - When compliant with the current level, set suggestedLevel to null and levelFitStatus to "Fits Current Level".
+4. EARS Syntax Rewrite: Rewrite the requirement into formal EARS syntax ("The [Sub-system] shall [action] [under conditions/triggers]") with explicit quantitative bounds.
+5. Traceability Link: Suggest the most appropriate parent requirement ID from the provided parent candidates. CRITICAL HIERARCHY RULE: Business Requirements (BR_ prefix or Section 3) are the ROOT level of the specification hierarchy and NEVER have parent requirements. NEVER suggest a parent link for a BR requirement, and NEVER flag a BR requirement as an orphan.
 
 Return STRICT JSON ONLY matching this format:
 {
@@ -271,7 +335,7 @@ Return STRICT JSON ONLY matching this format:
   "healthScore": number (0 to 100),
   "issues": [
     {
-      "type": "ambiguity" | "vv_mismatch" | "orphan_warning" | "completeness",
+      "type": "ambiguity" | "vv_mismatch" | "orphan_warning" | "completeness" | "level_mismatch",
       "severity": "high" | "medium" | "low",
       "flaggedWord": string,
       "message": string
@@ -280,6 +344,8 @@ Return STRICT JSON ONLY matching this format:
   "suggestedRewrite": string,
   "suggestedVnV": "A: Inspection" | "B: Test" | "C: Demonstration" | "D: Analysis",
   "suggestedParentLink": string,
+  "suggestedLevel": string | null,
+  "levelFitStatus": "Fits Current Level" | "Belongs to Another Level" | "Spans Multiple Levels (Decompose)",
   "explanation": string
 }`;
 

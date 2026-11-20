@@ -56,6 +56,8 @@ async function scanRequirement({
       suggestedRewrite: desc,
       suggestedVnV: requirement?.vv || 'A: Inspection',
       suggestedParentLink: requirement?.linkage || '',
+      suggestedLevel: null,
+      levelFitStatus: 'Fits Current Level',
       explanation: 'Text too short for full specification analysis.'
     };
   }

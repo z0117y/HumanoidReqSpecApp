@@ -296,29 +296,83 @@ export default function RequirementAIBadge({
           {/* Issues with Wavy Underline on the flagged word */}
           {auditData.issues && auditData.issues.length > 0 && (
             <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-              {auditData.issues.map((iss, i) => (
-                <div
-                  key={i}
-                  className="p-2 rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 space-y-0.5"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                    <span className="font-bold text-[10px] uppercase tracking-wider">
-                      {iss.type === 'ambiguity' ? 'Ambiguous Term' : iss.type === 'vv_mismatch' ? 'V&V Mismatch' : 'Traceability Gap'}
-                    </span>
-                    {iss.flaggedWord && iss.flaggedWord !== 'None' && (
-                      <span className="ml-auto font-mono text-[10px] bg-amber-200/70 dark:bg-amber-900 px-1.5 py-0.5 rounded text-amber-950 dark:text-amber-100 font-bold underline decoration-wavy decoration-amber-500">
-                        "{iss.flaggedWord}"
+              {auditData.issues.map((iss, i) => {
+                const isLevel = iss.type === 'level_mismatch' || 
+                  /appropriate for (system|software|business|stakeholder)|belongs in section|level mismatch|should focus on the 'what'/i.test(iss.message || '');
+                return (
+                  <div
+                    key={i}
+                    className={`p-2 rounded-xl border space-y-0.5 ${
+                      isLevel
+                        ? 'border-purple-200/80 dark:border-purple-900/60 bg-purple-50/50 dark:bg-purple-950/30 text-purple-900 dark:text-purple-200'
+                        : 'border-amber-200/80 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${isLevel ? 'text-purple-600 dark:text-purple-400' : 'text-amber-600 dark:text-amber-400'}`} />
+                      <span className="font-bold text-[10px] uppercase tracking-wider">
+                        {isLevel ? 'Level Fit Smell' :
+                         iss.type === 'ambiguity' ? 'Ambiguous Term' : 
+                         iss.type === 'vv_mismatch' ? 'V&V Mismatch' : 'Traceability Gap'}
                       </span>
-                    )}
+                      {iss.flaggedWord && iss.flaggedWord !== 'None' && (
+                        <span className={`ml-auto font-mono text-[10px] px-1.5 py-0.5 rounded font-bold underline decoration-wavy ${
+                          isLevel
+                            ? 'bg-purple-200/70 dark:bg-purple-900 text-purple-950 dark:text-purple-100 decoration-purple-500'
+                            : 'bg-amber-200/70 dark:bg-amber-900 text-amber-950 dark:text-amber-100 decoration-amber-500'
+                        }`}>
+                          "{iss.flaggedWord}"
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                      {iss.message}
+                    </p>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
-                    {iss.message}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
+
+          {/* Level Fit Recommendation Banner */}
+          {(() => {
+            const levelIssue = auditData.issues?.find(iss => 
+              iss.type === 'level_mismatch' || 
+              /appropriate for (system|software|business|stakeholder)|belongs in section|level mismatch|should focus on the 'what'/i.test(iss.message || '')
+            );
+            const effectiveSuggestedLevel = auditData.suggestedLevel || (
+              levelIssue?.message?.toLowerCase().includes('software') ? 'Section 6 (Software Requirements Specification)' :
+              levelIssue?.message?.toLowerCase().includes('system') ? 'Section 5 (System Requirements Specification)' :
+              levelIssue?.message?.toLowerCase().includes('business') ? 'Section 3 (Business Requirements Specification)' :
+              levelIssue?.message?.toLowerCase().includes('stakeholder') ? 'Section 4 (Stakeholder Requirements Specification)' :
+              null
+            );
+            const effectiveStatus = auditData.levelFitStatus || (
+              levelIssue?.message?.toLowerCase().includes('rather than the \'how\'') || levelIssue?.message?.toLowerCase().includes('derived from')
+                ? 'Belongs to Another Level'
+                : 'Level Fit Recommendation'
+            );
+
+            if (!effectiveSuggestedLevel && !auditData.suggestedLevel && (!auditData.levelFitStatus || auditData.levelFitStatus === 'Fits Current Level')) {
+              return null;
+            }
+
+            return (
+              <div className="p-2.5 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-purple-950/40 text-purple-900 dark:text-purple-200 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider flex items-center justify-between">
+                  <span>IEEE 29148 Level Fit:</span>
+                  <span className="px-1.5 py-0.5 rounded bg-purple-200/80 dark:bg-purple-900 font-mono text-[9px]">
+                    {effectiveStatus}
+                  </span>
+                </div>
+                {effectiveSuggestedLevel && (
+                  <div className="text-[11px]">
+                    Suggested Level: <span className="font-bold text-purple-700 dark:text-purple-300">{effectiveSuggestedLevel}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Proposed EARS Rewrite */}
           {auditData.suggestedRewrite && auditData.suggestedRewrite !== requirement.description && (
