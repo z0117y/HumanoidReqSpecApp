@@ -28,7 +28,7 @@ import {
 } from '../utils/versionDiffEngine';
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
-import { isUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
+import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 import { buildHtmlDocument } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
@@ -232,9 +232,9 @@ export default function ProjectView() {
   const { id: routeIdentifier } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const [resolvedId, setResolvedId] = useState(() => isUuid(routeIdentifier) ? routeIdentifier : null);
+  const [resolvedId, setResolvedId] = useState(() => extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null));
   const [project, setProject] = useState(null);
-  const id = project?.project_id || resolvedId || (isUuid(routeIdentifier) ? routeIdentifier : null);
+  const id = project?.project_id || resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [projectLoadError, setProjectLoadError] = useState(null);
   const [activeTab, setActiveTab] = useState('Project Details');
@@ -551,13 +551,13 @@ export default function ProjectView() {
     const loadProjectData = async () => {
       let hasLoadedFromCache = false;
 
-      // 0. Resolve identifier (UUID or human-readable slug)
-      let currentProjectId = isUuid(routeIdentifier) ? routeIdentifier : null;
+      // 0. Resolve identifier (UUID or hybrid slug like <title>--<uuid>)
+      let currentProjectId = extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
       let initialProjData = null;
 
       if (!currentProjectId) {
         // Resolve slug to real project
-        const { data: resolvedProj, error: resolveErr } = await resolveProjectByIdentifier(routeIdentifier, supabase);
+        const { data: resolvedProj, error: resolveErr } = await resolveProjectByIdentifier(routeIdentifier, supabase, user?.id, user?.email);
         if (resolveErr || !resolvedProj) {
           setProjectLoadError(`Project "${routeIdentifier}" not found. Please verify the URL or check your dashboard.`);
           setLoadingProject(false);

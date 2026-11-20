@@ -4,14 +4,14 @@ import { User, Save, X, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
-import { isUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
+import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 
 export default function EditProject() {
   const navigate = useNavigate();
   const { id: routeIdentifier } = useParams();
   const { user } = useAuth();
-  const [resolvedId, setResolvedId] = useState(() => isUuid(routeIdentifier) ? routeIdentifier : null);
-  const id = resolvedId || (isUuid(routeIdentifier) ? routeIdentifier : null);
+  const [resolvedId, setResolvedId] = useState(() => extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null));
+  const id = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
   const [originalReqTypes, setOriginalReqTypes] = useState([]);
@@ -182,7 +182,7 @@ export default function EditProject() {
   useEffect(() => {
     const fetchProject = async () => {
       try {
-        const { data, error } = await resolveProjectByIdentifier(routeIdentifier, supabase);
+        const { data, error } = await resolveProjectByIdentifier(routeIdentifier, supabase, user?.id, user?.email);
 
         if (error) throw error;
 

@@ -51,7 +51,7 @@ export default function Dashboard() {
         
         const hasCreator = p.project_members?.some(m => m.user_id === p.created_by);
         const memberCount = (p.project_members || []).length + (hasCreator ? 0 : 1);
-        const slug = getProjectSlug(p, userProjects);
+        const slug = getProjectSlug(p, data || userProjects);
 
         return {
           _id: p.project_id,
