@@ -858,49 +858,49 @@ export default function TraceabilityMatrix({
 
                       {/* STR / UC */}
                       <td className="p-1.5 text-center font-bold text-indigo-900 dark:text-indigo-300 font-mono align-top border border-slate-400 dark:border-slate-600">
-                        {row.str?.reqId || '-'}
+                        {row.str?.reqId || '—'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists'}
+                        {row.str ? (row.str.stakeholder || (row.str.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : '—') || '—') : '—'}
                       </td>
                       <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {(row.str?.description || '-').replace(/\(.*?\)/, '').trim()}
+                        {row.str ? (row.str.description || '—').replace(/\(.*?\)/, '').trim() || '—' : '—'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.str?.vv || row.str?.v_and_v || 'Field trials'}
+                        {row.str ? (row.str.vv || row.str.v_and_v || '—') : '—'}
                       </td>
 
                       {/* SYR / FR */}
                       <td className="p-1.5 text-center font-bold text-emerald-900 dark:text-emerald-300 font-mono align-top border border-slate-400 dark:border-slate-600">
-                        {row.syr?.reqId || '-'}
+                        {row.syr?.reqId || '—'}
                       </td>
                       <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.syr?.description || '-'}
+                        {row.syr ? (row.syr.description || '—') : '—'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.syr?.vv || row.syr?.v_and_v || 'Simulation'}
+                        {row.syr ? (row.syr.vv || row.syr.v_and_v || '—') : '—'}
                       </td>
 
                       {/* HR */}
                       <td className="p-1.5 text-center font-bold text-amber-900 dark:text-amber-300 font-mono align-top border border-slate-400 dark:border-slate-600">
-                        {row.hr?.reqId || '-'}
+                        {row.hr?.reqId || '—'}
                       </td>
                       <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.hr?.description || '-'}
+                        {row.hr ? (row.hr.description || '—') : '—'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.hr?.vv || row.hr?.v_and_v || 'Bench test'}
+                        {row.hr ? (row.hr.vv || row.hr.v_and_v || '—') : '—'}
                       </td>
 
                       {/* SR */}
                       <td className="p-1.5 text-center font-bold text-rose-900 dark:text-rose-300 font-mono align-top border border-slate-400 dark:border-slate-600">
-                        {row.sr?.reqId || '-'}
+                        {row.sr?.reqId || '—'}
                       </td>
                       <td className="p-1.5 text-slate-900 dark:text-slate-100 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.sr?.description || '-'}
+                        {row.sr ? (row.sr.description || '—') : '—'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.sr?.vv || row.sr?.v_and_v || 'API validation'}
+                        {row.sr ? (row.sr.vv || row.sr.v_and_v || '—') : '—'}
                       </td>
                     </tr>
                   ))

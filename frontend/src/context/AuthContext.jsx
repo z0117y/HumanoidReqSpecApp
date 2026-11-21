@@ -181,6 +181,15 @@ export const AuthProvider = ({ children }) => {
       password,
     });
     if (error) throw error;
+
+    // Strict Email Verification Enforcement (UAT-01 Fix)
+    if (data.user && !data.user.email_confirmed_at && !data.user.confirmed_at) {
+      await supabase.auth.signOut();
+      const unverifiedError = new Error('EMAIL_NOT_VERIFIED');
+      unverifiedError.email = email;
+      throw unverifiedError;
+    }
+
     return true;
   };
 

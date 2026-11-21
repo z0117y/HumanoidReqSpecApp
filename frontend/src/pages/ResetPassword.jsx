@@ -3,6 +3,15 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Lock, Eye, EyeOff, CheckCircle, AlertCircle, FileText } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 
+const validatePassword = (pwd) => {
+  if (pwd.length < 8) return 'Password must be at least 8 characters long.';
+  if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter (A-Z).';
+  if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter (a-z).';
+  if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number (0-9).';
+  if (!/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(pwd)) return 'Password must contain at least one symbol (!@#$%^&*...).';
+  return null;
+};
+
 export default function ResetPassword() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -83,8 +92,9 @@ export default function ResetPassword() {
     e.preventDefault();
     setError('');
     
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    const pwdErr = validatePassword(password);
+    if (pwdErr) {
+      setError(pwdErr);
       return;
     }
     
@@ -98,6 +108,12 @@ export default function ResetPassword() {
       const { error } = await supabase.auth.updateUser({ password: password });
       if (error) throw error;
       
+      // Clear profile caches to guarantee clean fresh state upon next sign-in (UAT-06 fix)
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user?.id) localStorage.removeItem(`auth_profile_${user.id}`);
+      } catch (e) {}
+
       // Explicitly sign out to clear the temporary recovery session
       await supabase.auth.signOut();
       
@@ -191,7 +207,7 @@ export default function ResetPassword() {
                     type={showPassword ? 'text' : 'password'}
                     required
                     className="block w-full pl-10 pr-10 px-3 py-3 border border-gray-200 rounded-lg text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                    placeholder="Min. 6 characters"
+                    placeholder="Min. 8 chars with uppercase, number & symbol"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                   />
@@ -203,6 +219,9 @@ export default function ResetPassword() {
                     )}
                   </div>
                 </div>
+                <p className="text-[11px] text-gray-500 mt-1">
+                  At least 8 characters with uppercase, lowercase, a number, and a symbol.
+                </p>
               </div>
 
               <div>

@@ -382,7 +382,8 @@ export default function ProjectView() {
     BusinessRS: true,
     StakeholderRS: true,
     SystemRS: true,
-    SoftwareRS: true
+    SoftwareRS: true,
+    renumberConsecutively: true
   });
 
   // Export formatting states (Microsoft Word standard defaults)
@@ -1708,21 +1709,35 @@ export default function ProjectView() {
       items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: '2.0', depth: 1 });
     }
 
-    const sectionOrder = [
-      { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
-      { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
-      { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
-      { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+    const baseSectionOrder = [
+      { key: 'BusinessRS', defaultNum: 3, title: 'Business Requirements Specification (BusinessRS)' },
+      { key: 'StakeholderRS', defaultNum: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+      { key: 'SystemRS', defaultNum: 5, title: 'System Requirements Specification (SystemRS)' },
+      { key: 'SoftwareRS', defaultNum: 6, title: 'Software Requirements Specification (SoftwareRS)' }
     ];
 
+    let nextChap = 3;
+    const sectionOrder = baseSectionOrder
+      .filter(sec => !!exportOptions[sec.key])
+      .map(sec => ({
+        ...sec,
+        num: exportOptions.renumberConsecutively ? nextChap++ : sec.defaultNum,
+        defaultNum: sec.defaultNum
+      }));
+
     sectionOrder.forEach(sec => {
-      if (!exportOptions[sec.key]) return;
       const blocks = calculateDisplayNumbers(projectBlocks[sec.key] || []);
       items.push({ num: String(sec.num), title: sec.title, page: `${sec.num}.0`, depth: 1 });
 
       blocks.forEach(b => {
         if (b.disabled) return;
-        const displayId = b.displayNumber || b.id;
+        let displayId = b.displayNumber || b.id;
+        if (exportOptions.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
+          const origPrefix = String(sec.defaultNum);
+          if (displayId.startsWith(origPrefix + '.')) {
+            displayId = `${sec.num}.${displayId.slice(origPrefix.length + 1)}`;
+          }
+        }
         const depth = displayId.split('.').length;
         items.push({ num: displayId, title: b.title, page: displayId, depth: Math.min(depth, 4), isTable: false });
 
@@ -1853,6 +1868,16 @@ export default function ProjectView() {
 
     const allReqIds = new Set(allReqs.map(r => r.reqId));
 
+    // Full project req IDs (to distinguish truly broken IDs vs modules unselected in export)
+    const fullProjectReqIds = new Set();
+    Object.values(projectBlocks || {}).forEach(blocks => {
+      (blocks || []).forEach(b => {
+        (b.requirements || []).forEach(r => {
+          if (r.reqId) fullProjectReqIds.add(r.reqId.trim());
+        });
+      });
+    });
+
     // Downstream requirements (non-BR): require a parent linkage under RTM rules
     const downstream = allReqs.filter(r => {
       const cat = (r.reqId || '').toUpperCase();
@@ -1863,8 +1888,8 @@ export default function ProjectView() {
     // 1. Unlinked / Orphan Requirements (missing parent linkage)
     const orphanList = downstream.filter(r => !r.linkage || !r.linkage.trim());
 
-    // 2. Broken linkages (parent linkage specifies a reqId that does not exist in project)
-    const brokenList = allReqs.filter(r => r.linkage && r.linkage.trim() && !allReqIds.has(r.linkage.trim()));
+    // 2. Broken linkages (parent linkage specifies a reqId that does not exist anywhere in project)
+    const brokenList = allReqs.filter(r => r.linkage && r.linkage.trim() && !fullProjectReqIds.has(r.linkage.trim()));
 
     // 3. AI Quality Smells (from projectIssues in active sections)
     const activeSectionIdSet = new Set();
@@ -2513,23 +2538,9 @@ export default function ProjectView() {
       return result;
     }
 
-    // Fallback for initial baseline (comparing against template skeletons)
-    const changed = [];
-    Object.values(blocksToScan || {}).flat().forEach(block => {
-      if (isSectionUserEdited(block)) {
-        changed.push(`Section ${block.id}`);
-      }
-    });
-    const unique = Array.from(new Set(changed)).sort((a, b) => {
-      const numA = a.replace('Section ', '');
-      const numB = b.replace('Section ', '');
-      return numA.localeCompare(numB, undefined, { numeric: true });
-    });
-    
-    let result = 'All sections (Initial Release)';
-    if (unique.length > 0) {
-      result = unique.join(', ');
-    }
+    // For initial baseline (v1.0 / first release cycle with no committed prior versions),
+    // IEEE standard defines all sections as belonging to the initial release baseline
+    const result = 'All sections (Initial Release)';
     setDocMeta(prev => ({ ...prev, sectionsChanged: result }));
     return result;
   };
@@ -4428,6 +4439,26 @@ export default function ProjectView() {
                   </label>
                 )}
               </div>
+
+              {/* Consecutive Chapter Renumbering Option (UAT-22 Fix) */}
+              <div className="pt-3 border-t border-slate-200/80 dark:border-slate-700/80">
+                <label className="flex items-start gap-2.5 cursor-pointer group">
+                  <input
+                    type="checkbox"
+                    checked={exportOptions.renumberConsecutively}
+                    onChange={(e) => setExportOptions({ ...exportOptions, renumberConsecutively: e.target.checked })}
+                    className="w-4 h-4 text-indigo-600 rounded border-slate-300 dark:border-slate-600 focus:ring-indigo-500 cursor-pointer mt-0.5"
+                  />
+                  <div>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                      Renumber chapters consecutively when modules are excluded
+                    </span>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      Eliminates chapter gaps in exported Word and PDF documents (e.g., if StakeholderRS is omitted, SystemRS becomes Chapter 4 and SoftwareRS becomes Chapter 5).
+                    </p>
+                  </div>
+                </label>
+              </div>
             </div>
 
             {/* Section 2: Template Conformance & Completeness Audit */}
@@ -6295,7 +6326,13 @@ export default function ProjectView() {
                 {(() => {
                   const rtmRows = [];
                   const allReqs = [];
-                  Object.keys(projectBlocks || {}).forEach(k => {
+                  const activeModules = [];
+                  if (exportOptions.BusinessRS) activeModules.push('BusinessRS');
+                  if (exportOptions.StakeholderRS) activeModules.push('StakeholderRS');
+                  if (exportOptions.SystemRS) activeModules.push('SystemRS');
+                  if (exportOptions.SoftwareRS) activeModules.push('SoftwareRS');
+
+                  activeModules.forEach(k => {
                     (projectBlocks[k] || []).filter(b => !b.disabled).forEach(b => {
                       (b.requirements || []).forEach(r => {
                         allReqs.push(r);
@@ -6341,7 +6378,7 @@ export default function ProjectView() {
                     });
 
                     directSyrs.forEach(syr => {
-                      const dummyStr = { reqId: 'Direct', description: 'Direct Trace to BR' };
+                      const dummyStr = exportOptions.StakeholderRS ? { reqId: 'Direct', description: 'Direct Trace to BR' } : null;
                       const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
                       const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
                       const maxL = Math.max(linkedHrs.length, linkedSrs.length, 1);

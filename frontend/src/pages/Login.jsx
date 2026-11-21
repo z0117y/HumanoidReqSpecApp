@@ -1,13 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { User, Lock, Eye, EyeOff, FileText } from 'lucide-react';
+import { supabase } from '../supabaseClient';
+import { User, Lock, Eye, EyeOff, FileText, Mail, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export default function Login() {
   const [emailOrUsername, setEmailOrUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
+  const [isResending, setIsResending] = useState(false);
+  const [resendSuccess, setResendSuccess] = useState('');
   const { login, user } = useAuth();
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -22,18 +26,41 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setResendSuccess('');
     setIsSubmitting(true);
     try {
       await login(emailOrUsername.trim(), password);
       navigate('/');
     } catch (err) {
-      if (err.message && err.message.toLowerCase().includes('email not confirmed')) {
-        setError("Email not confirmed yet. In your Supabase Dashboard -> Authentication -> Users, find your email, click the '...' menu, and select 'Confirm user'.");
+      if (err.message === 'EMAIL_NOT_VERIFIED' || (err.message && err.message.toLowerCase().includes('email not confirmed'))) {
+        const targetEmail = err.email || emailOrUsername.trim();
+        setUnverifiedEmail(targetEmail);
+        setError("Your email address has not been verified yet. Please check your inbox or spam folder to activate your account.");
       } else {
+        setUnverifiedEmail('');
         setError(err.message || 'Failed to sign in. Please check your credentials.');
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!unverifiedEmail) return;
+    setIsResending(true);
+    setError('');
+    setResendSuccess('');
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email: unverifiedEmail,
+      });
+      if (error) throw error;
+      setResendSuccess(`Verification email sent to ${unverifiedEmail}! Please check your inbox.`);
+    } catch (err) {
+      setError(err.message || 'Failed to resend verification email.');
+    } finally {
+      setIsResending(false);
     }
   };
 
@@ -57,8 +84,32 @@ export default function Login() {
 
           <form className="space-y-5" onSubmit={handleSubmit}>
             {error && (
-              <div className="bg-red-50 text-red-600 text-xs p-3 rounded-lg border border-red-100 font-medium text-center">
-                {error}
+              <div className="bg-red-50 text-red-700 text-xs p-3.5 rounded-xl border border-red-200 font-medium space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+                {unverifiedEmail && (
+                  <div className="pt-1 border-t border-red-100 flex items-center justify-between">
+                    <span className="text-[11px] text-slate-500">Didn&apos;t get the email?</span>
+                    <button
+                      type="button"
+                      disabled={isResending}
+                      onClick={handleResendVerification}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:text-indigo-800 underline cursor-pointer disabled:opacity-50"
+                    >
+                      {isResending ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Mail className="w-3 h-3" />}
+                      Resend link
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {resendSuccess && (
+              <div className="bg-emerald-50 text-emerald-800 text-xs p-3 rounded-xl border border-emerald-200 font-medium flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{resendSuccess}</span>
               </div>
             )}
             <div>

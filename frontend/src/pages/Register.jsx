@@ -4,6 +4,15 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { User, Lock, Eye, EyeOff, Mail, FileText, CheckCircle2 } from 'lucide-react';
 
+const validatePassword = (pwd) => {
+  if (pwd.length < 8) return 'Password must be at least 8 characters long.';
+  if (!/[A-Z]/.test(pwd)) return 'Password must contain at least one uppercase letter (A-Z).';
+  if (!/[a-z]/.test(pwd)) return 'Password must contain at least one lowercase letter (a-z).';
+  if (!/[0-9]/.test(pwd)) return 'Password must contain at least one number (0-9).';
+  if (!/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(pwd)) return 'Password must contain at least one symbol (!@#$%^&*...).';
+  return null;
+};
+
 export default function Register() {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -26,12 +35,13 @@ export default function Register() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (password !== confirmPassword) {
-      setError("Passwords do not match");
+    const pwdErr = validatePassword(password);
+    if (pwdErr) {
+      setError(pwdErr);
       return;
     }
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters long");
+    if (password !== confirmPassword) {
+      setError("Passwords do not match");
       return;
     }
     setIsSubmitting(true);
@@ -181,6 +191,9 @@ export default function Register() {
                       )}
                     </div>
                   </div>
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    At least 8 characters with uppercase, lowercase, a number, and a symbol.
+                  </p>
                 </div>
 
                 <div>

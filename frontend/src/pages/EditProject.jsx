@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { User, Save, X, AlertTriangle } from 'lucide-react';
+import { User, Save, X, AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
@@ -17,6 +17,9 @@ export default function EditProject() {
   const [originalReqTypes, setOriginalReqTypes] = useState([]);
   const [showConfirmUnselectModal, setShowConfirmUnselectModal] = useState(false);
   const [unselectedTypesList, setUnselectedTypesList] = useState([]);
+  const [initialState, setInitialState] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const isSavingRef = useRef(false);
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -315,6 +318,50 @@ export default function EditProject() {
           }
           setTeam(loadedTeam);
           setOriginalTeam(loadedTeam);
+
+          // Snapshot initial state to detect "No changes" on save (UAT-12 fix)
+          const loadedKeywords = data.keywords ? data.keywords.split(', ').filter(Boolean) : [];
+          const loadedWriters = data.written_by ? data.written_by.split(', ').filter(Boolean) : [];
+          const loadedReviewers = data.reviewed_by ? data.reviewed_by.split(', ').filter(Boolean) : [];
+          const loadedReqTypes = data.active_req_types ? data.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`) : [];
+          
+          let parsedApproversList = [];
+          if (data.approvers) {
+            try {
+              const parsed = JSON.parse(data.approvers);
+              if (Array.isArray(parsed)) parsedApproversList = parsed;
+            } catch (e) {
+              parsedApproversList = data.approvers.split(', ').map((str, idx) => {
+                const match = str.match(/(.*?)\s*\((.*)\)/);
+                return {
+                  id: idx,
+                  name: match ? match[1].trim() : str.trim(),
+                  signature: match ? match[2].trim() : '',
+                  role: 'Approver',
+                  chop: null,
+                  signedAt: null
+                };
+              });
+            }
+          }
+
+          setInitialState({
+            projectName: data.project_name || '',
+            robotName: data.humanoid_name || '',
+            acquirer: data.acquirer || '',
+            description: data.description || '',
+            keywords: loadedKeywords,
+            status: data.status || 'Draft',
+            docVersion: data.doc_version || 'v1.0',
+            releaseDate: data.release_date || '',
+            dateWritten: dateWritten || '',
+            dateReviewed: dateReviewed || '',
+            writers: loadedWriters,
+            reviewers: loadedReviewers,
+            approvers: parsedApproversList,
+            selectedReqTypes: loadedReqTypes,
+            team: loadedTeam
+          });
         }
       } catch (err) {
         console.error('Error fetching project:', err);
@@ -333,12 +380,39 @@ export default function EditProject() {
     return type;
   };
 
+  const hasNoChanges = () => {
+    if (!initialState) return false;
+    return (
+      (basicInfo.projectName || '') === (initialState.projectName || '') &&
+      (basicInfo.robotName || '') === (initialState.robotName || '') &&
+      (basicInfo.acquirer || '') === (initialState.acquirer || '') &&
+      (basicInfo.description || '') === (initialState.description || '') &&
+      status === initialState.status &&
+      docVersion === initialState.docVersion &&
+      (releaseDate || '') === (initialState.releaseDate || '') &&
+      (dateWritten || '') === (initialState.dateWritten || '') &&
+      (dateReviewed || '') === (initialState.dateReviewed || '') &&
+      JSON.stringify(keywords) === JSON.stringify(initialState.keywords) &&
+      JSON.stringify(writers) === JSON.stringify(initialState.writers) &&
+      JSON.stringify(reviewers) === JSON.stringify(initialState.reviewers) &&
+      JSON.stringify(approvers.filter(a => a.name)) === JSON.stringify(initialState.approvers.filter(a => a.name)) &&
+      JSON.stringify([...selectedReqTypes].sort()) === JSON.stringify([...initialState.selectedReqTypes].sort()) &&
+      JSON.stringify(team) === JSON.stringify(initialState.team)
+    );
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (selectedReqTypes.length === 0) {
       alert("Please select at least one requirement specification type.");
       return;
     }
+    if (hasNoChanges()) {
+      alert("No changes detected. Your project details are already up to date.");
+      return;
+    }
+    if (isSavingRef.current || isSaving) return;
+
     const unselected = originalReqTypes.filter(t => !selectedReqTypes.includes(t));
     if (unselected.length > 0) {
       setUnselectedTypesList(unselected);
@@ -349,6 +423,9 @@ export default function EditProject() {
   };
 
   const saveProjectChanges = async () => {
+    if (isSavingRef.current || isSaving) return;
+    isSavingRef.current = true;
+    setIsSaving(true);
     try {
       const sortedReqTypes = [...selectedReqTypes].sort((a, b) => allReqTypes.indexOf(a) - allReqTypes.indexOf(b));
 
@@ -537,6 +614,9 @@ export default function EditProject() {
     } catch (err) {
       console.error('Error updating project:', err);
       alert('Failed to save project changes: ' + err.message);
+    } finally {
+      setIsSaving(false);
+      isSavingRef.current = false;
     }
   };
 
@@ -835,8 +915,20 @@ export default function EditProject() {
             <button type="button" onClick={() => navigate(-1)} className="px-6 py-2 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-800 transition">
               Discard
             </button>
-            <button type="submit" className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer">
-              <Save className="w-4 h-4 mr-2" /> Save changes
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Saving changes...
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 mr-2" /> Save changes
+                </>
+              )}
             </button>
           </div>
         </div>

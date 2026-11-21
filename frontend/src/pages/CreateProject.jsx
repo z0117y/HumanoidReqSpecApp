@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Save, X } from 'lucide-react';
+import { User, Save, X, Loader2, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { blockTemplates } from '../templateSchema';
@@ -12,6 +12,8 @@ export default function CreateProject() {
   const { user } = useAuth();
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -185,6 +187,9 @@ export default function CreateProject() {
       alert("Please select at least one requirement specification type.");
       return;
     }
+    if (isSubmittingRef.current || isSubmitting) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
     try {
       const sortedReqTypes = [...selectedReqTypes].sort((a, b) => allReqTypes.indexOf(a) - allReqTypes.indexOf(b));
       
@@ -310,6 +315,9 @@ export default function CreateProject() {
     } catch (err) {
       console.error('Error creating project:', err);
       alert('Error creating project: ' + err.message);
+    } finally {
+      setIsSubmitting(false);
+      isSubmittingRef.current = false;
     }
   };
 
@@ -535,16 +543,53 @@ export default function CreateProject() {
 
           {/* Action Footer */}
           <div className="flex justify-end space-x-4 pt-4">
-            <button type="button" onClick={() => navigate('/')} className="px-6 py-2 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-800 transition">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => navigate('/')}
+              className="px-6 py-2 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-gray-50 dark:hover:bg-slate-800 transition disabled:opacity-50"
+            >
               Discard
             </button>
-            <button type="submit" className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer">
-              <Save className="w-4 h-4 mr-2" /> Create project
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="flex items-center px-6 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold rounded-lg text-sm shadow-sm transition cursor-pointer"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" /> Creating project...
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 mr-2" /> Create project
+                </>
+              )}
             </button>
           </div>
 
         </form>
       </div>
+
+      {/* Creation Loading Modal Popup (UAT-08 Guard) */}
+      {isSubmitting && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[99999] flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 max-w-sm w-full shadow-2xl border border-slate-100 dark:border-slate-800 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto shadow-inner">
+              <Loader2 className="w-8 h-8 animate-spin" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Creating Project Workspace</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                Seeding document sections, setting up team roles, and initializing IEEE 29148 templates. Please wait a moment...
+              </p>
+            </div>
+            <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
+              <div className="h-full bg-indigo-600 rounded-full animate-pulse w-3/4"></div>
+            </div>
+          </div>
+        </div>
+      )}
       <SignatureModal
         isOpen={isSigModalOpen}
         onClose={() => {

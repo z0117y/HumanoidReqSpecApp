@@ -128,13 +128,30 @@ const parseApprovers = (approvers) => {
 };
 
 // Helper to construct RTM data rows (Only connected / traced requirement chains)
-const buildRtmData = (projectBlocks) => {
+const buildRtmData = (projectBlocks, options = null) => {
+    const isModuleActive = (key) => {
+        if (!options) return true;
+        if (key === 'BusinessRS') return options.BusinessRS !== false && options.business !== false;
+        if (key === 'StakeholderRS') return options.StakeholderRS !== false && options.stakeholder !== false;
+        if (key === 'SystemRS') return options.SystemRS !== false && options.system !== false;
+        if (key === 'SoftwareRS') return options.SoftwareRS !== false && options.software !== false;
+        return true;
+    };
+
     const allReqs = [];
     Object.keys(projectBlocks || {}).forEach(key => {
+        let normKey = key;
+        if (key.includes('Business')) normKey = 'BusinessRS';
+        else if (key.includes('Stakeholder')) normKey = 'StakeholderRS';
+        else if (key.includes('System')) normKey = 'SystemRS';
+        else if (key.includes('Software')) normKey = 'SoftwareRS';
+
+        if (!isModuleActive(normKey)) return;
+
         const blocks = projectBlocks[key];
         if (Array.isArray(blocks)) {
             blocks.forEach(b => {
-                if (b && b.requirements && Array.isArray(b.requirements)) {
+                if (b && !b.disabled && b.requirements && Array.isArray(b.requirements)) {
                     b.requirements.forEach(r => {
                         allReqs.push({ ...r, sectionId: b.id });
                     });
@@ -168,10 +185,28 @@ const buildRtmData = (projectBlocks) => {
     const hrs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'HR');
     const srs = allReqs.filter(r => r.reqId && getReqCategory(r) === 'SR');
 
+    // Also get full project Stakeholder requirements in case StakeholderRS is excluded, so System can link through to BR
+    const fullStrs = [];
+    Object.keys(projectBlocks || {}).forEach(k => {
+        if (k.includes('Stakeholder')) {
+            (projectBlocks[k] || []).forEach(b => {
+                (b.requirements || []).forEach(r => fullStrs.push(r));
+            });
+        }
+    });
+
     const rtmData = [];
     brs.forEach(br => {
         const linkedStrs = strs.filter(str => str.linkage === br.reqId);
-        const directSyrs = syrs.filter(syr => syr.linkage === br.reqId);
+        // Direct SYRs or SYRs linking to an excluded STR that traced to this BR
+        const directSyrs = syrs.filter(syr => {
+            if (syr.linkage === br.reqId) return true;
+            if (!isModuleActive('StakeholderRS')) {
+                const parentStr = fullStrs.find(s => s.reqId === syr.linkage);
+                return parentStr && parentStr.linkage === br.reqId;
+            }
+            return false;
+        });
 
         // Exclude unlinked solitary BRs from RTM export
         if (linkedStrs.length === 0 && directSyrs.length === 0) {
@@ -201,7 +236,7 @@ const buildRtmData = (projectBlocks) => {
         });
 
         directSyrs.forEach(syr => {
-            const dummyStr = { reqId: 'Direct', description: 'Direct Trace to BR' };
+            const dummyStr = isModuleActive('StakeholderRS') ? { reqId: 'Direct', description: 'Direct Trace to BR' } : null;
             const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
             const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
             const maxLinks = Math.max(linkedHrs.length, linkedSrs.length, 1);
@@ -262,7 +297,7 @@ const HTG_TABLES = {
     'Table 1.5.2': 5,
     'Table 1.6.1': 5,
     'Table 1.7.1': 6,
-    'Table 2.1': 7,
+    'Table 2.1': 11,
     'Table 3.5.1': 11,
     'Table 3.6.1.1': 11,
     'Table 3.6.2.1': 12,
@@ -289,12 +324,14 @@ const getSectionPageNum = (secId) => {
     return 10;
 };
 
-const getFigurePageNum = (figNum, secId) => {
+const getFigurePageNum = (figNum, secId, pageMap) => {
+    if (pageMap && pageMap[secId]) return pageMap[secId];
     if (figNum && HTG_FIGURES[figNum]) return HTG_FIGURES[figNum];
     return getSectionPageNum(secId);
 };
 
-const getTablePageNum = (tblNum, secId) => {
+const getTablePageNum = (tblNum, secId, pageMap) => {
+    if (pageMap && pageMap[secId]) return pageMap[secId];
     if (tblNum && HTG_TABLES[tblNum]) return HTG_TABLES[tblNum];
     return getSectionPageNum(secId);
 };
@@ -313,8 +350,297 @@ const getCoverDocTitle = (project) => {
     return 'HUMANOID ROBOT - REQUIREMENT SPECIFICATION';
 };
 
+// Calibrated Physical 87-Sheet Page Baseline
+const HTG_BASE_PAGES = {
+    "1": 2, "1.1": 2, "1.2": 3, "1.3": 5, "1.4": 5, "1.5": 5, "1.5.1": 5, "1.5.2": 5, "1.6": 6, "1.7": 8,
+    "2": 11,
+    "3": 15, "3.1": 15, "3.2": 15, "3.3": 15, "3.4": 15, "3.5": 16, "3.6": 16, "3.6.1": 16, "3.6.2": 17, "3.6.3": 17, "3.6.4": 18,
+    "3.7": 19, "3.7.1": 19, "3.7.2": 22, "3.7.3": 23, "3.7.4": 23, "3.7.5": 23, "3.7.6": 24, "3.8": 24, "3.8.1": 24, "3.8.2": 25, "3.9": 28,
+    "4": 29, "4.1": 29, "4.2": 29, "4.2.1": 29, "4.2.2": 30, "4.2.3": 31, "4.2.4": 31, "4.2.5": 32, "4.3": 34, "4.4": 40, "4.4.1": 40, "4.4.2": 40, "4.4.3": 42, "4.4.4": 42, "4.4.5": 43, "4.4.6": 43,
+    "5": 45, "5.1": 45, "5.2": 45, "5.3": 45, "5.4": 45, "5.4.1": 45, "5.4.2": 46, "5.4.3": 47, "5.5": 48, "5.5.1": 48, "5.5.2": 48, "5.5.2.1": 48, "5.5.2.2": 49, "5.5.3": 49, "5.5.3.1": 49, "5.5.3.2": 50, "5.5.3.3": 51, "5.5.3.4": 53, "5.5.4": 53, "5.5.5": 55, "5.5.5.1": 55, "5.5.5.2": 56, "5.5.6": 57, "5.5.6.1": 61, "5.5.6.2": 63, "5.5.6.3": 65, "5.5.6.4": 67, "5.5.6.5": 68, "5.5.7": 69, "5.5.8": 69, "5.5.9": 70, "5.5.10": 70, "5.5.11": 70, "5.5.11.1": 70, "5.5.11.2": 71, "5.5.11.3": 71, "5.5.11.4": 72, "5.5.12": 73, "5.5.13": 73, "5.5.14": 74, "5.5.15": 74, "5.5.16": 75, "5.6": 75,
+    "6": 77, "6.1": 77, "6.2": 77, "6.3": 77, "6.4": 78, "6.4.1": 80, "6.4.2": 81, "6.4.3": 81, "6.4.4": 82, "6.4.5": 82, "6.4.6": 83, "6.4.7": 83, "6.4.8": 84, "6.4.9": 84, "6.5": 85, "6.6": 86, "6.7": 86, "6.8": 87, "6.9": 87, "6.10": 87
+};
+
+const CHAPTER_PAGE_LENGTHS = {
+    'BusinessRS': 14,
+    'StakeholderRS': 16,
+    'SystemRS': 32,
+    'SoftwareRS': 11
+};
+
+// Dynamic page offset calculator matching actual 87-sheet document layout
+const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks = {}, complianceList = [], guidanceList = [], glossaryList = [], acronymsList = [], rtmData = []) => {
+    const pageMap = {};
+    pageMap['cover'] = 1;
+
+    let curPage = 2;
+    pageMap['1'] = curPage;
+    pageMap['1.1'] = curPage;
+    pageMap['1.2'] = 3;
+    pageMap['1.3'] = 5;
+    pageMap['1.4'] = 5;
+
+    // References & Glossary
+    if (options.glossary !== false) {
+        pageMap['1.5'] = 5;
+        pageMap['1.5.1'] = 5;
+        pageMap['1.5.2'] = 5;
+        pageMap['1.6'] = 6;
+        pageMap['1.7'] = 8;
+        curPage = 11;
+    } else {
+        curPage = 6;
+    }
+
+    // Section 2: RTM (starts at Page 11 if glossary present; takes 4 landscape pages)
+    if (options.rtm !== false) {
+        pageMap['2'] = curPage;
+        curPage += 4;
+    }
+
+    // Specification Chapters (BusinessRS, StakeholderRS, SystemRS, SoftwareRS)
+    // When both Glossary & RTM are selected: curPage = 11 + 4 = 15! Section 3.1 starts at Page 15!
+    (sectionOrder || []).forEach(sec => {
+        if (!options[sec.key]) return;
+
+        const chapStart = curPage;
+        pageMap[String(sec.num)] = chapStart;
+        pageMap[String(sec.defaultNum)] = chapStart;
+
+        // Baseline page for this chapter
+        const baseStart = HTG_BASE_PAGES[String(sec.defaultNum)] || 15;
+        const chapOffset = chapStart - baseStart;
+
+        // Map every subsection within this chapter
+        Object.keys(HTG_BASE_PAGES).forEach(k => {
+            if (k.startsWith(sec.defaultNum + '.')) {
+                const subBase = HTG_BASE_PAGES[k];
+                const realPage = Math.max(chapStart, subBase + chapOffset);
+                pageMap[k] = realPage;
+
+                // Also map renumbered ID if consecutive renumbering is active
+                if (options.renumberConsecutively && sec.num !== sec.defaultNum) {
+                    const renumberedKey = `${sec.num}.${k.slice(String(sec.defaultNum).length + 1)}`;
+                    pageMap[renumberedKey] = realPage;
+                }
+            }
+        });
+
+        // Advance curPage by the calibrated physical length of this chapter
+        const chapLen = CHAPTER_PAGE_LENGTHS[sec.key] || 14;
+        curPage = chapStart + chapLen;
+    });
+
+    return pageMap;
+};
+
+// Helper: Cleanly parse formal table caption and number
+const parseTableCaption = (rawText, fallbackNum, fallbackTitle) => {
+    if (!rawText) return { num: fallbackNum, title: fallbackTitle };
+    const cleaned = String(rawText).trim().replace(/\s+/g, ' ');
+    const match = cleaned.match(/^Table\s+([\d.]+)\s*[:.\-–]?\s*(.*)$/i);
+    if (match) {
+        const num = `Table ${match[1]}`;
+        const title = match[2] ? match[2].trim().replace(/^[:.\-–]\s*/, '') : '';
+        return { num, title: title || fallbackTitle };
+    }
+    return { num: fallbackNum, title: cleaned.replace(/^Table\s*[:.\-–]?\s*/i, '') || fallbackTitle };
+};
+
+// Helper: Extract accurate table metadata using Cheerio (including preceding .table-caption)
+const extractTableMetadataCheerio = (tbl, block, tIdx, $, renumberInfo = null) => {
+    const $tbl = $(tbl);
+    const fallbackNum = $tbl.attr('data-table-num') || 
+        (standardTableSkeletons[block?.id]?.tableNum) || 
+        `Table ${block?.id || '0'}.${tIdx + 1}`;
+    const fallbackTitle = $tbl.attr('data-caption') || 
+        (standardTableSkeletons[block?.id]?.caption) || 
+        (standardTableSkeletons[block?.id]?.title) || 
+        (block?.title ? (block.title.toLowerCase().includes('requirement') ? `${block.title} Specifications` : `${block.title} Matrix`) : 'Specification Table');
+
+    let result = null;
+
+    // 1. Direct caption inside table
+    const capText = $tbl.find('caption').first().text().trim();
+    if (capText) {
+        result = parseTableCaption(capText, fallbackNum, fallbackTitle);
+    }
+
+    // 2. Preceding element(s) - check up to 4 siblings backwards
+    if (!result) {
+        let prev = $tbl.prev();
+        let step = 0;
+        while (prev.length > 0 && step < 4) {
+            if (prev.is('table')) break;
+            if (prev.hasClass('table-caption')) {
+                const text = prev.text().trim();
+                if (text) {
+                    result = parseTableCaption(text, fallbackNum, fallbackTitle);
+                    break;
+                }
+            }
+            const innerCap = prev.find('.table-caption').first();
+            if (innerCap.length > 0 && innerCap.text().trim()) {
+                result = parseTableCaption(innerCap.text().trim(), fallbackNum, fallbackTitle);
+                break;
+            }
+            const prevText = prev.text().trim();
+            if (/^Table\s+[\d.]+/i.test(prevText)) {
+                result = parseTableCaption(prevText, fallbackNum, fallbackTitle);
+                break;
+            }
+            prev = prev.prev();
+            step++;
+        }
+    }
+
+    // 3. Parent container
+    if (!result) {
+        const parentCap = $tbl.parent().find('.table-caption').first();
+        if (parentCap.length > 0 && parentCap.text().trim()) {
+            result = parseTableCaption(parentCap.text().trim(), fallbackNum, fallbackTitle);
+        }
+    }
+
+    // 4. Attributes
+    if (!result && $tbl.attr('data-caption')) {
+        result = { num: fallbackNum, title: $tbl.attr('data-caption').trim() };
+    }
+
+    // 5. Standard skeleton fallback
+    if (!result && standardTableSkeletons[block?.id]) {
+        const skel = standardTableSkeletons[block.id];
+        result = { num: skel.tableNum, title: skel.caption || skel.title };
+    }
+
+    if (!result) {
+        result = { num: fallbackNum, title: fallbackTitle };
+    }
+
+    if (renumberInfo?.active && renumberInfo.defaultNum && renumberInfo.num !== renumberInfo.defaultNum) {
+        const origPrefix = `Table ${renumberInfo.defaultNum}.`;
+        if (result.num.startsWith(origPrefix)) {
+            result.num = `Table ${renumberInfo.num}.${result.num.slice(origPrefix.length)}`;
+        }
+    }
+
+    return result;
+};
+
+// Helper: Cleanly parse formal figure caption and number
+const parseFigureCaption = (rawText, fallbackNum, fallbackTitle) => {
+    if (!rawText) return { num: fallbackNum, title: fallbackTitle };
+    const cleaned = String(rawText).trim().replace(/\s+/g, ' ');
+    const match = cleaned.match(/^Figure\s+([\d.]+)\s*[:.\-–]?\s*(.*)$/i);
+    if (match) {
+        const num = `Figure ${match[1]}`;
+        const title = match[2] ? match[2].trim().replace(/^[:.\-–]\s*/, '') : '';
+        return { num, title: title || fallbackTitle };
+    }
+    return { num: fallbackNum, title: cleaned.replace(/^Figure\s*[:.\-–]?\s*/i, '') || fallbackTitle };
+};
+
+// Helper: Extract accurate figure metadata using Cheerio
+const extractFigureMetadataCheerio = (fig, block, idx, $, renumberInfo = null) => {
+    const $fig = $(fig);
+    const fallbackNum = $fig.attr('data-figure-num') || `Figure ${block?.id || '0'}.${idx + 1}`;
+    const fallbackTitle = $fig.attr('data-caption') || (block?.title ? `${block.title} Diagram` : 'System Diagram');
+
+    let result = null;
+
+    // 1. Direct figcaption inside figure
+    const capText = $fig.find('figcaption').first().text().trim();
+    if (capText) {
+        result = parseFigureCaption(capText, fallbackNum, fallbackTitle);
+    }
+
+    // 2. Preceding or following siblings
+    if (!result) {
+        const prev = $fig.prev();
+        if (prev.length > 0 && (prev.hasClass('figure-caption') || /^Figure\s+[\d.]+/i.test(prev.text().trim()))) {
+            result = parseFigureCaption(prev.text().trim(), fallbackNum, fallbackTitle);
+        }
+    }
+    if (!result) {
+        const next = $fig.next();
+        if (next.length > 0 && (next.hasClass('figure-caption') || /^Figure\s+[\d.]+/i.test(next.text().trim()))) {
+            result = parseFigureCaption(next.text().trim(), fallbackNum, fallbackTitle);
+        }
+    }
+
+    // 3. Child image attributes
+    if (!result) {
+        const img = $fig.find('img').first();
+        if (img.length > 0) {
+            const alt = img.attr('alt') || img.attr('title');
+            if (alt && /^Figure\s+[\d.]+/i.test(alt)) {
+                result = parseFigureCaption(alt, fallbackNum, fallbackTitle);
+            } else if (alt) {
+                result = { num: fallbackNum, title: alt.trim() };
+            }
+        }
+    }
+
+    if (!result && $fig.attr('data-caption')) {
+        result = { num: fallbackNum, title: $fig.attr('data-caption').trim() };
+    }
+
+    if (!result) {
+        result = { num: fallbackNum, title: fallbackTitle };
+    }
+
+    if (renumberInfo?.active && renumberInfo.defaultNum && renumberInfo.num !== renumberInfo.defaultNum) {
+        const origPrefix = `Figure ${renumberInfo.defaultNum}.`;
+        if (result.num.startsWith(origPrefix)) {
+            result.num = `Figure ${renumberInfo.num}.${result.num.slice(origPrefix.length)}`;
+        }
+    }
+
+    return result;
+};
+
+// Helper: Extract image metadata for standalone images using Cheerio
+const extractImageMetadataCheerio = (img, block, idx, $, renumberInfo = null) => {
+    const $img = $(img);
+    const fallbackNum = `Figure ${block?.id || '0'}.${idx + 1}`;
+    const fallbackTitle = $img.attr('alt') || $img.attr('title') || (block?.title ? `${block.title} Diagram` : 'System Diagram');
+
+    let result = null;
+    const prev = $img.prev();
+    if (prev.length > 0 && (prev.hasClass('figure-caption') || /^Figure\s+[\d.]+/i.test(prev.text().trim()))) {
+        result = parseFigureCaption(prev.text().trim(), fallbackNum, fallbackTitle);
+    }
+    if (!result) {
+        const next = $img.next();
+        if (next.length > 0 && (next.hasClass('figure-caption') || /^Figure\s+[\d.]+/i.test(next.text().trim()))) {
+            result = parseFigureCaption(next.text().trim(), fallbackNum, fallbackTitle);
+        }
+    }
+    if (!result) {
+        const alt = $img.attr('alt') || $img.attr('title');
+        if (alt && /^Figure\s+[\d.]+/i.test(alt)) {
+            result = parseFigureCaption(alt, fallbackNum, fallbackTitle);
+        }
+    }
+
+    if (!result) {
+        result = { num: fallbackNum, title: fallbackTitle };
+    }
+
+    if (renumberInfo?.active && renumberInfo.defaultNum && renumberInfo.num !== renumberInfo.defaultNum) {
+        const origPrefix = `Figure ${renumberInfo.defaultNum}.`;
+        if (result.num.startsWith(origPrefix)) {
+            result.num = `Figure ${renumberInfo.num}.${result.num.slice(origPrefix.length)}`;
+        }
+    }
+
+    return result;
+};
+
 // Build complete hierarchical Table of Contents items with Clickable Navigation Anchors
-const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null) => {
+const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null, rtmData = []) => {
+    const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData);
+    const getPageNum = (id) => String(pageMap[id] || getSectionPageNum(id));
     const items = [];
 
     // Cover Page (Page 1) matching HTG Standard
@@ -331,28 +657,28 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
 
     // Section 1: Project Details & Front Matter
     if (options.details) {
-        items.push({ title: '1. Project Details', page: '2', depth: 1, isMain: true, anchorId: 'sec-1', bookmark: 'bm_sec_1' });
-        items.push({ title: '1.1. Document Identification Details', page: '2', depth: 2, isMain: false, anchorId: 'sec-1-1', bookmark: 'bm_sec_1_1' });
+        items.push({ title: '1. Project Details', page: getPageNum('1'), depth: 1, isMain: true, anchorId: 'sec-1', bookmark: 'bm_sec_1' });
+        items.push({ title: '1.1. Document Identification Details', page: getPageNum('1.1'), depth: 2, isMain: false, anchorId: 'sec-1-1', bookmark: 'bm_sec_1_1' });
     }
-    items.push({ title: '1.2. Table of Contents', page: '3', depth: 2, isMain: false, anchorId: 'sec-1-2', bookmark: 'bm_sec_1_2' });
-    items.push({ title: '1.3. List of Figures', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-3', bookmark: 'bm_sec_1_3' });
-    items.push({ title: '1.4. List of Tables', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-4', bookmark: 'bm_sec_1_4' });
+    items.push({ title: '1.2. Table of Contents', page: getPageNum('1.2'), depth: 2, isMain: false, anchorId: 'sec-1-2', bookmark: 'bm_sec_1_2' });
+    items.push({ title: '1.3. List of Figures', page: getPageNum('1.3'), depth: 2, isMain: false, anchorId: 'sec-1-3', bookmark: 'bm_sec_1_3' });
+    items.push({ title: '1.4. List of Tables', page: getPageNum('1.4'), depth: 2, isMain: false, anchorId: 'sec-1-4', bookmark: 'bm_sec_1_4' });
 
     if (options.glossary) {
-        items.push({ title: '1.5. References', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-5', bookmark: 'bm_sec_1_5' });
+        items.push({ title: '1.5. References', page: getPageNum('1.5'), depth: 2, isMain: false, anchorId: 'sec-1-5', bookmark: 'bm_sec_1_5' });
         if (complianceList && complianceList.length > 0) {
-            items.push({ title: '1.5.1. Compliance', page: '5', depth: 3, isMain: false, anchorId: 'sec-1-5-1', bookmark: 'bm_sec_1_5_1' });
+            items.push({ title: '1.5.1. Compliance', page: getPageNum('1.5.1'), depth: 3, isMain: false, anchorId: 'sec-1-5-1', bookmark: 'bm_sec_1_5_1' });
         }
         if (guidanceList && guidanceList.length > 0) {
-            items.push({ title: '1.5.2. Guidance', page: '5', depth: 3, isMain: false, anchorId: 'sec-1-5-2', bookmark: 'bm_sec_1_5_2' });
+            items.push({ title: '1.5.2. Guidance', page: getPageNum('1.5.2'), depth: 3, isMain: false, anchorId: 'sec-1-5-2', bookmark: 'bm_sec_1_5_2' });
         }
-        items.push({ title: '1.6. Terms and Definitions', page: '5', depth: 2, isMain: false, anchorId: 'sec-1-6', bookmark: 'bm_sec_1_6' });
-        items.push({ title: '1.7. Acronyms and Abbreviations', page: '6', depth: 2, isMain: false, anchorId: 'sec-1-7', bookmark: 'bm_sec_1_7' });
+        items.push({ title: '1.6. Terms and Definitions', page: getPageNum('1.6'), depth: 2, isMain: false, anchorId: 'sec-1-6', bookmark: 'bm_sec_1_6' });
+        items.push({ title: '1.7. Acronyms and Abbreviations', page: getPageNum('1.7'), depth: 2, isMain: false, anchorId: 'sec-1-7', bookmark: 'bm_sec_1_7' });
     }
 
     // Section 2: Requirements Traceability Matrix
     if (options.rtm) {
-        items.push({ title: '2. Requirement Traceability Matrix (RTM)', page: '7', depth: 1, isMain: true, anchorId: 'sec-2', bookmark: 'bm_sec_2' });
+        items.push({ title: '2. Requirement Traceability Matrix (RTM)', page: getPageNum('2'), depth: 1, isMain: true, anchorId: 'sec-2', bookmark: 'bm_sec_2' });
     }
 
     // Sections 3, 4, 5, 6
@@ -365,7 +691,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                         sec.key === 'SystemRS' ? pb['System Requirements'] :
                         sec.key === 'SoftwareRS' ? pb['Software Requirements'] : null) || [];
         
-        const mainPage = getSectionPageNum(String(sec.num));
+        const mainPage = getPageNum(String(sec.defaultNum || sec.num));
         items.push({ 
             title: `${sec.num}. ${sec.title}`, 
             page: String(mainPage), 
@@ -375,12 +701,24 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
             bookmark: `bm_sec_${sec.num}`
         });
 
+        const renumberInfo = {
+            active: !!options?.renumberConsecutively,
+            num: sec.num,
+            defaultNum: sec.defaultNum
+        };
+
         // Subsections with hierarchy indentation
         blocks.forEach(b => {
             if (!b || !b.id) return;
-            const bIdStr = String(b.id);
+            let bIdStr = String(b.displayNumber || b.id);
+            if (options?.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
+                const origPrefix = String(sec.defaultNum);
+                if (bIdStr.startsWith(origPrefix + '.')) {
+                    bIdStr = `${sec.num}.${bIdStr.slice(origPrefix.length + 1)}`;
+                }
+            }
             const depth = bIdStr.split('.').length;
-            const pageNum = getSectionPageNum(bIdStr);
+            const pageNum = getPageNum(b.id || bIdStr);
             const anchorSlug = bIdStr.replace(/\./g, '-');
             items.push({
                 title: `${bIdStr}. ${b.title || ''}`,
@@ -399,10 +737,8 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
             } else if (b.content && b.content.includes('<table')) {
                 const $ = cheerio.load(b.content);
                 $('table').each((tIdx, tbl) => {
-                    const cap = $(tbl).find('caption').text().replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() ||
-                                $(tbl).attr('data-caption') || `Table in ${b.title}`;
-                    const num = $(tbl).attr('data-table-num') || `Table ${b.id}.${tIdx + 1}`;
-                    blockTables.push({ num, title: cap });
+                    const meta = extractTableMetadataCheerio(tbl, b, tIdx, $, renumberInfo);
+                    blockTables.push(meta);
                 });
             }
             if (blockTables.length === 0 && standardTableSkeletons[b.id]) {
@@ -415,7 +751,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                 const tblBm = 'bm_tab_' + t.num.replace(/[^a-zA-Z0-9_]/g, '_');
                 items.push({
                     title: `${t.num}: ${t.title}`,
-                    page: String(pageNum),
+                    page: String(t.page || pageNum),
                     depth: Math.min(depth + 1, 5),
                     isMain: false,
                     isTable: true,
@@ -430,23 +766,23 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
 };
 
 // Helper to extract Figures and Tables for List of Figures & List of Tables with anchors
-const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions) => {
+const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}) => {
     const figures = [];
     const tables = [];
 
     // Standard Tables
     if (exportOptions.details) {
-        tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: '2', anchorId: 'tab-1-1', bookmark: 'bm_tab_1_1' });
-        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: '2', anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
+        tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), anchorId: 'tab-1-1', bookmark: 'bm_tab_1_1' });
+        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: String(pageMap['1.2'] || 2), anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
     }
     if (exportOptions.glossary) {
-        if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: '5', anchorId: 'tab-1-5-1', bookmark: 'bm_tab_1_5_1' });
-        if (guidanceList && guidanceList.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents', page: '5', anchorId: 'tab-1-5-2', bookmark: 'bm_tab_1_5_2' });
-        if (glossaryList && glossaryList.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions', page: '5', anchorId: 'tab-1-6-1', bookmark: 'bm_tab_1_6_1' });
-        if (acronymsList && acronymsList.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations', page: '6', anchorId: 'tab-1-7-1', bookmark: 'bm_tab_1_7_1' });
+        if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: String(pageMap['1.5.1'] || 5), anchorId: 'tab-1-5-1', bookmark: 'bm_tab_1_5_1' });
+        if (guidanceList && guidanceList.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents', page: String(pageMap['1.5.2'] || 5), anchorId: 'tab-1-5-2', bookmark: 'bm_tab_1_5_2' });
+        if (glossaryList && glossaryList.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 6), anchorId: 'tab-1-6-1', bookmark: 'bm_tab_1_6_1' });
+        if (acronymsList && acronymsList.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 8), anchorId: 'tab-1-7-1', bookmark: 'bm_tab_1_7_1' });
     }
     if (exportOptions.rtm && rtmData.length > 0) {
-        tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)', page: '7', anchorId: 'tab-2-1', bookmark: 'bm_tab_2_1' });
+        tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 11), anchorId: 'tab-2-1', bookmark: 'bm_tab_2_1' });
     }
 
     // Scan blocks for figures and requirement tables
@@ -466,33 +802,53 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
             if (b.content && (b.content.includes('<figure') || b.content.includes('<img') || b.content.includes('<table'))) {
                 const $ = cheerio.load(b.content);
                 $('figure').each((idx, fig) => {
-                    const figNum = $(fig).attr('data-figure-num') || `Figure ${b.id}.${idx + 1}`;
-                    const caption = $(fig).find('figcaption').text().replace(/^Figure\s+[\d.]+\s*[:.]?\s*/i, '').trim() || $(fig).attr('data-caption') || 'Diagram';
-                    const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                    figures.push({ num: figNum, title: caption, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                    const meta = extractFigureMetadataCheerio(fig, b, idx, $);
+                    const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                    figures.push({ 
+                        num: meta.num, 
+                        title: meta.title, 
+                        section: b.title, 
+                        sectionId: b.id, 
+                        page: String(getFigurePageNum(meta.num, b.id, pageMap)), 
+                        anchorId: `fig-${figSlug}`, 
+                        bookmark: figBm 
+                    });
                 });
 
                 // Catch standalone <img> tags not inside <figure>
+                let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
                     if ($(img).closest('figure').length === 0) {
-                        const alt = $(img).attr('alt') || $(img).attr('title') || 'Diagram / Image';
-                        const figNum = `Figure ${b.id}.${figures.length + 1}`;
-                        const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                        const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                        figures.push({ num: figNum, title: alt, section: b.title, sectionId: b.id, page: String(getFigurePageNum(figNum, b.id)), anchorId: `fig-${figSlug}`, bookmark: figBm });
+                        const meta = extractImageMetadataCheerio(img, b, standaloneImgIdx++, $);
+                        const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                        const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                        figures.push({ 
+                            num: meta.num, 
+                            title: meta.title, 
+                            section: b.title, 
+                            sectionId: b.id, 
+                            page: String(getFigurePageNum(meta.num, b.id, pageMap)), 
+                            anchorId: `fig-${figSlug}`, 
+                            bookmark: figBm 
+                        });
                     }
                 });
 
                 // Check for custom tables inside content
                 $('table').each((idx, tbl) => {
                     foundTbl = true;
-                    const caption = $(tbl).find('caption').text().replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() ||
-                                    $(tbl).attr('data-caption') || `Table in ${b.title}`;
-                    const tblNum = $(tbl).attr('data-table-num') || `Table ${b.id}.${idx + 1}`;
-                    const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                    tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+                    const meta = extractTableMetadataCheerio(tbl, b, idx, $);
+                    const tblSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                    tables.push({ 
+                        num: meta.num, 
+                        title: meta.title, 
+                        sectionId: b.id, 
+                        page: String(getTablePageNum(meta.num, b.id, pageMap)), 
+                        anchorId: `tab-${tblSlug}`, 
+                        bookmark: tblBm 
+                    });
                 });
             }
 
@@ -503,7 +859,14 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 const caption = skel.caption || skel.title;
                 const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                 const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                tables.push({ num: tblNum, title: caption, sectionId: b.id, page: String(getTablePageNum(tblNum, b.id)), anchorId: `tab-${tblSlug}`, bookmark: tblBm });
+                tables.push({ 
+                    num: tblNum, 
+                    title: caption, 
+                    sectionId: b.id, 
+                    page: String(getTablePageNum(tblNum, b.id, pageMap)), 
+                    anchorId: `tab-${tblSlug}`, 
+                    bookmark: tblBm 
+                });
             }
 
             // Requirements are tracked in Section 2 (RTM) and not rendered as extra sub-tables under each section.
@@ -764,16 +1127,26 @@ const buildHtmlDocument = (data) => {
         });
 
         const approvers = parseApprovers(project.approvers);
-        const rtmData = buildRtmData(projectBlocks);
-        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options);
+        const rtmData = buildRtmData(projectBlocks, options);
 
-        // Sections configuration
-        const sectionOrder = [
-            { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
-            { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
-            { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
-            { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+        // Sections configuration with consecutive renumbering support (UAT-22 Fix)
+        const baseSectionOrder = [
+            { key: 'BusinessRS', defaultNum: 3, title: 'Business Requirements Specification (BusinessRS)' },
+            { key: 'StakeholderRS', defaultNum: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+            { key: 'SystemRS', defaultNum: 5, title: 'System Requirements Specification (SystemRS)' },
+            { key: 'SoftwareRS', defaultNum: 6, title: 'Software Requirements Specification (SoftwareRS)' }
         ];
+
+        let nextChapterNum = 3;
+        const sectionOrder = baseSectionOrder
+            .filter(sec => !options || options[sec.key] !== false)
+            .map(sec => {
+                const num = options?.renumberConsecutively ? nextChapterNum++ : sec.defaultNum;
+                return { ...sec, num, defaultNum: sec.defaultNum };
+            });
+
+        const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
 
         // Build HTML template
         let html = `<!DOCTYPE html>
@@ -1165,7 +1538,7 @@ const buildHtmlDocument = (data) => {
         }
 
         // 1.2 Table of Contents, 1.3 List of Figures, 1.4 List of Tables
-        const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables);
+        const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData);
 
         html += `
   <div class="page-break"></div>
@@ -1334,37 +1707,37 @@ const buildHtmlDocument = (data) => {
       </thead>
       <tbody>
         ${rtmData.length > 0 ? rtmData.map(row => {
-          const strDesc = (row.str?.description || '-').replace(/\(.*?\)/, '').trim();
-          const strStakeholder = row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists';
+          const strDesc = row.str?.description ? row.str.description.replace(/\(.*?\)/, '').trim() || '—' : '—';
+          const strStakeholder = row.str ? (row.str.stakeholder || (row.str.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : '—') || '—') : '—';
 
           return `
           <tr>
             <!-- BR -->
-            <td style="font-weight: bold; color: #1e3a8a;">${row.br?.reqId || '-'}</td>
-            <td>${row.br?.description || '-'}</td>
-            <td style="text-align: center; font-weight: 600;">${row.br?.priority || 'High'}</td>
-            <td>${row.br?.vv || row.br?.v_and_v || 'User acceptance'}</td>
+            <td style="font-weight: bold; color: #1e3a8a;">${row.br?.reqId || '—'}</td>
+            <td>${row.br?.description || '—'}</td>
+            <td style="text-align: center; font-weight: 600;">${row.br?.priority || '—'}</td>
+            <td>${row.br?.vv || row.br?.v_and_v || '—'}</td>
 
             <!-- UC / STR -->
-            <td style="font-weight: bold; color: #4338ca;">${row.str?.reqId || '-'}</td>
+            <td style="font-weight: bold; color: #4338ca;">${row.str?.reqId || '—'}</td>
             <td>${strStakeholder}</td>
             <td>${strDesc}</td>
-            <td>${row.str?.vv || row.str?.v_and_v || 'Field trials'}</td>
+            <td>${row.str ? (row.str.vv || row.str.v_and_v || '—') : '—'}</td>
 
             <!-- FR / SYR -->
-            <td style="font-weight: bold; color: #065f46;">${row.syr?.reqId || '-'}</td>
-            <td>${row.syr?.description || '-'}</td>
-            <td>${row.syr?.vv || row.syr?.v_and_v || 'Simulation'}</td>
+            <td style="font-weight: bold; color: #065f46;">${row.syr?.reqId || '—'}</td>
+            <td>${row.syr?.description || '—'}</td>
+            <td>${row.syr ? (row.syr.vv || row.syr.v_and_v || '—') : '—'}</td>
 
             <!-- HR -->
-            <td style="font-weight: bold; color: #92400e;">${row.hr?.reqId || '-'}</td>
-            <td>${row.hr?.description || '-'}</td>
-            <td>${row.hr?.vv || row.hr?.v_and_v || 'Bench test'}</td>
+            <td style="font-weight: bold; color: #92400e;">${row.hr?.reqId || '—'}</td>
+            <td>${row.hr?.description || '—'}</td>
+            <td>${row.hr ? (row.hr.vv || row.hr.v_and_v || '—') : '—'}</td>
 
             <!-- SR -->
-            <td style="font-weight: bold; color: #9f1239;">${row.sr?.reqId || '-'}</td>
-            <td>${row.sr?.description || '-'}</td>
-            <td>${row.sr?.vv || row.sr?.v_and_v || 'API validation'}</td>
+            <td style="font-weight: bold; color: #9f1239;">${row.sr?.reqId || '—'}</td>
+            <td>${row.sr?.description || '—'}</td>
+            <td>${row.sr ? (row.sr.vv || row.sr.v_and_v || '—') : '—'}</td>
           </tr>
         `}).join('') : '<tr><td colspan="17" style="text-align: center; color: #64748b; font-style: italic; padding: 12px;">No cross-level requirement linkages defined to build RTM matrix.</td></tr>'}
       </tbody>
@@ -1374,7 +1747,7 @@ const buildHtmlDocument = (data) => {
         }
 
         // Helper to inject anchor IDs into HTML content (figures, tables, images)
-        const injectAnchorsIntoContent = (content, blockId) => {
+        const injectAnchorsIntoContent = (content, block, renumberInfo = null) => {
             if (!content) return '';
             // FAST PATH: If block has no figure, image, or table, skip Cheerio completely!
             if (!content.includes('<figure') && !content.includes('<img') && !content.includes('<table')) {
@@ -1383,21 +1756,40 @@ const buildHtmlDocument = (data) => {
             try {
                 const $ = cheerio.load(content, null, false);
                 $('figure').each((idx, fig) => {
-                    const figNum = $(fig).attr('data-figure-num') || `Figure ${blockId}.${idx + 1}`;
-                    const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const meta = extractFigureMetadataCheerio(fig, block, idx, $, renumberInfo);
+                    const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     $(fig).attr('id', `fig-${figSlug}`);
                 });
+                let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
                     if ($(img).closest('figure').length === 0) {
-                        const figNum = `Figure ${blockId}.${idx + 1}`;
-                        const figSlug = figNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                        const meta = extractImageMetadataCheerio(img, block, standaloneImgIdx++, $, renumberInfo);
+                        const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                         $(img).attr('id', `fig-${figSlug}`);
                     }
                 });
                 $('table').each((idx, tbl) => {
-                    const tblNum = $(tbl).attr('data-table-num') || `Table ${blockId}.${idx + 1}`;
-                    const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+                    const meta = extractTableMetadataCheerio(tbl, block, idx, $, renumberInfo);
+                    const tblSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     $(tbl).attr('id', `tab-${tblSlug}`);
+
+                    // Also tag preceding .table-caption if present
+                    let prev = $(tbl).prev();
+                    let step = 0;
+                    while (prev.length > 0 && step < 4) {
+                        if (prev.is('table')) break;
+                        if (prev.hasClass('table-caption')) {
+                            prev.attr('id', `tab-${tblSlug}`);
+                            break;
+                        }
+                        const innerCap = prev.find('.table-caption').first();
+                        if (innerCap.length > 0) {
+                            innerCap.attr('id', `tab-${tblSlug}`);
+                            break;
+                        }
+                        prev = prev.prev();
+                        step++;
+                    }
                 });
                 return $.html();
             } catch (e) {
@@ -1422,20 +1814,33 @@ const buildHtmlDocument = (data) => {
   <h1 id="sec-${sec.num}">${sec.num}. ${sec.title}</h1>
 `;
 
+            const renumberInfo = {
+                active: !!options?.renumberConsecutively,
+                num: sec.num,
+                defaultNum: sec.defaultNum
+            };
+
             blocks.forEach(block => {
-                const depth = block.id.split('.').length;
+                let displayBlockId = block.displayNumber || block.id;
+                if (options?.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
+                    const origPrefix = String(sec.defaultNum);
+                    if (displayBlockId.startsWith(origPrefix + '.')) {
+                        displayBlockId = `${sec.num}.${displayBlockId.slice(origPrefix.length + 1)}`;
+                    }
+                }
+                const depth = displayBlockId.split('.').length;
                 const headingTag = depth <= 2 ? 'h2' : (depth === 3 ? 'h3' : 'h4');
-                const blockAnchor = `sec-${block.id.replace(/\./g, '-')}`;
+                const blockAnchor = `sec-${displayBlockId.replace(/\./g, '-')}`;
 
                 html += `
-  <${headingTag} id="${blockAnchor}">${block.id} ${block.title}</${headingTag}>
+  <${headingTag} id="${blockAnchor}">${displayBlockId} ${block.title}</${headingTag}>
 `;
 
                 // Content (preserves images, custom tables, and rich text with anchors)
                 if (block.content) {
                     html += `
   <div class="block-content" style="margin-bottom: 14px;">
-    ${injectAnchorsIntoContent(block.content, block.id)}
+    ${injectAnchorsIntoContent(block.content, block, renumberInfo)}
   </div>
 `;
                 }
@@ -1596,7 +2001,7 @@ const getImageType = (src, buffer) => {
 };
 
 // Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists)
-const htmlToDocxElements = (htmlContent, docxLib) => {
+const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
     const { Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, WidthType, HeadingLevel } = docxLib;
     if (!htmlContent) return [];
     
@@ -1630,9 +2035,27 @@ const htmlToDocxElements = (htmlContent, docxLib) => {
                 }
             }
             if (cap) {
+                const meta = parseFigureCaption(cap);
+                const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                const runs = [new TextRun({ text: cap, italics: true, bold: true, color: "334155" })];
                 elements.push(new Paragraph({
-                    children: [new TextRun({ text: cap, italics: true, bold: true, color: "334155" })],
+                    children: createBookmark ? [createBookmark(figBm, runs)] : runs,
                     spacing: { after: 200 }
+                }));
+            }
+            return;
+        }
+
+        // Table captions formatted as divs
+        if (tagName === 'div' && $(el).hasClass('table-caption')) {
+            const capText = $(el).text().trim();
+            if (capText) {
+                const meta = parseTableCaption(capText);
+                const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                const runs = [new TextRun({ text: capText, italics: true, bold: true, color: "1E293B" })];
+                elements.push(new Paragraph({
+                    children: createBookmark ? [createBookmark(tblBm, runs)] : runs,
+                    spacing: { before: 180, after: 80 }
                 }));
             }
             return;
@@ -1880,14 +2303,26 @@ router.post('/docx', async (req, res) => {
         });
 
         const approvers = parseApprovers(project.approvers);
-        const rtmData = buildRtmData(projectBlocks);
-        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options);
-        const sectionOrder = [
-            { key: 'BusinessRS', num: 3, title: 'Business Requirements Specification (BusinessRS)' },
-            { key: 'StakeholderRS', num: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
-            { key: 'SystemRS', num: 5, title: 'System Requirements Specification (SystemRS)' },
-            { key: 'SoftwareRS', num: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+        const rtmData = buildRtmData(projectBlocks, options);
+
+        // Sections configuration with consecutive renumbering support (UAT-22 Fix)
+        const baseSectionOrder = [
+            { key: 'BusinessRS', defaultNum: 3, title: 'Business Requirements Specification (BusinessRS)' },
+            { key: 'StakeholderRS', defaultNum: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+            { key: 'SystemRS', defaultNum: 5, title: 'System Requirements Specification (SystemRS)' },
+            { key: 'SoftwareRS', defaultNum: 6, title: 'Software Requirements Specification (SoftwareRS)' }
         ];
+
+        let nextChapterNum = 3;
+        const sectionOrder = baseSectionOrder
+            .filter(sec => !options || options[sec.key] !== false)
+            .map(sec => {
+                const num = options?.renumberConsecutively ? nextChapterNum++ : sec.defaultNum;
+                return { ...sec, num, defaultNum: sec.defaultNum };
+            });
+
+        const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
 
         // Group into sections: prelimChildren (Portrait), rtmChildren (Landscape), bodyChildren (Portrait)
         const prelimChildren = [];
@@ -2095,7 +2530,7 @@ router.post('/docx', async (req, res) => {
             })
         );
 
-        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables);
+        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData);
 
         const tocCachedEntries = docxTocItems.map(item => ({
             title: item.title,
@@ -2458,32 +2893,32 @@ router.post('/docx', async (req, res) => {
                 });
 
                 const rtmTableRows = rtmData.map(row => {
-                    const strDesc = (row.str?.description || "-").replace(/\(.*?\)/, '').trim();
-                    const strStakeholder = row.str?.stakeholder || (row.str?.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : 'Tourists') || 'Tourists';
+                    const strDesc = row.str?.description ? row.str.description.replace(/\(.*?\)/, '').trim() || "—" : "—";
+                    const strStakeholder = row.str ? (row.str.stakeholder || (row.str.description?.includes('(') ? row.str.description.match(/\((.*?)\)/)?.[1] : "—") || "—") : "—";
 
                     const cells = [
                         // BR
-                        { text: row.br?.reqId || "-", bold: true, color: "1E3A8A", width: 4.5 },
-                        { text: row.br?.description || "-", width: 10.5 },
-                        { text: row.br?.priority || "High", bold: true, width: 4.5 },
-                        { text: row.br?.vv || row.br?.v_and_v || "User acceptance", width: 5.5 },
+                        { text: row.br?.reqId || "—", bold: true, color: "1E3A8A", width: 4.5 },
+                        { text: row.br?.description || "—", width: 10.5 },
+                        { text: row.br?.priority || "—", bold: true, width: 4.5 },
+                        { text: row.br?.vv || row.br?.v_and_v || "—", width: 5.5 },
                         // UC
-                        { text: row.str?.reqId || "-", bold: true, color: "4338CA", width: 4.5 },
+                        { text: row.str?.reqId || "—", bold: true, color: "4338CA", width: 4.5 },
                         { text: strStakeholder, width: 6.5 },
                         { text: strDesc, width: 10.5 },
-                        { text: row.str?.vv || row.str?.v_and_v || "Field trials", width: 5.5 },
+                        { text: row.str ? (row.str.vv || row.str.v_and_v || "—") : "—", width: 5.5 },
                         // FR
-                        { text: row.syr?.reqId || "-", bold: true, color: "065F46", width: 4.5 },
-                        { text: row.syr?.description || "-", width: 11.0 },
-                        { text: row.syr?.vv || row.syr?.v_and_v || "Simulation", width: 5.5 },
+                        { text: row.syr?.reqId || "—", bold: true, color: "065F46", width: 4.5 },
+                        { text: row.syr?.description || "—", width: 11.0 },
+                        { text: row.syr ? (row.syr.vv || row.syr.v_and_v || "—") : "—", width: 5.5 },
                         // HR
-                        { text: row.hr?.reqId || "-", bold: true, color: "92400E", width: 4.5 },
-                        { text: row.hr?.description || "-", width: 10.5 },
-                        { text: row.hr?.vv || row.hr?.v_and_v || "Bench test", width: 5.0 },
+                        { text: row.hr?.reqId || "—", bold: true, color: "92400E", width: 4.5 },
+                        { text: row.hr?.description || "—", width: 10.5 },
+                        { text: row.hr ? (row.hr.vv || row.hr.v_and_v || "—") : "—", width: 5.0 },
                         // SR
-                        { text: row.sr?.reqId || "-", bold: true, color: "9F1239", width: 4.5 },
-                        { text: row.sr?.description || "-", width: 10.5 },
-                        { text: row.sr?.vv || row.sr?.v_and_v || "API validation", width: 5.0 }
+                        { text: row.sr?.reqId || "—", bold: true, color: "9F1239", width: 4.5 },
+                        { text: row.sr?.description || "—", width: 10.5 },
+                        { text: row.sr ? (row.sr.vv || row.sr.v_and_v || "—") : "—", width: 5.0 }
                     ];
 
                     return new TableRow({
@@ -2523,18 +2958,25 @@ router.post('/docx', async (req, res) => {
             );
 
             blocks.forEach(block => {
-                const depth = block.id.split('.').length;
+                let displayBlockId = block.displayNumber || block.id;
+                if (options?.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
+                    const origPrefix = String(sec.defaultNum);
+                    if (displayBlockId.startsWith(origPrefix + '.')) {
+                        displayBlockId = `${sec.num}.${displayBlockId.slice(origPrefix.length + 1)}`;
+                    }
+                }
+                const depth = displayBlockId.split('.').length;
                 let hLevel = HeadingLevel.HEADING_2;
                 if (depth === 2) hLevel = HeadingLevel.HEADING_2;
                 else if (depth === 3) hLevel = HeadingLevel.HEADING_3;
                 else if (depth >= 4) hLevel = HeadingLevel.HEADING_4;
 
-                const blockBm = `bm_sec_${block.id.replace(/\./g, '_')}`;
+                const blockBm = `bm_sec_${displayBlockId.replace(/\./g, '_')}`;
 
                 bodyChildren.push(
                     new Paragraph({
                         children: [
-                            createBookmark(blockBm, [new TextRun(`${block.id} ${block.title}`)])
+                            createBookmark(blockBm, [new TextRun(`${displayBlockId} ${block.title}`)])
                         ],
                         heading: hLevel,
                         spacing: { before: 240, after: 120 }
@@ -2543,7 +2985,7 @@ router.post('/docx', async (req, res) => {
 
                 // Parse rich content (preserves custom tables, figures, images, and lists!)
                 if (block.content) {
-                    const parsedContent = htmlToDocxElements(block.content, docx);
+                    const parsedContent = htmlToDocxElements(block.content, docx, createBookmark);
                     if (parsedContent.length > 0) {
                         bodyChildren.push(...parsedContent);
                     }
