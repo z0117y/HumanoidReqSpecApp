@@ -1034,6 +1034,7 @@ async function getSharedBrowser() {
                     '--disable-gpu',
                     '--no-first-run',
                     '--no-zygote',
+                    '--single-process',
                     '--disable-extensions',
                     '--disable-background-networking',
                     '--disable-background-timer-throttling',
@@ -1999,7 +2000,8 @@ router.post('/pdf', async (req, res) => {
                     '--disable-dev-shm-usage',
                     '--disable-gpu',
                     '--no-first-run',
-                    '--no-zygote'
+                    '--no-zygote',
+                    '--single-process'
                 ]
             });
             page = await browser.newPage();

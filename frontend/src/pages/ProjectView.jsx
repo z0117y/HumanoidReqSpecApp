@@ -1494,11 +1494,8 @@ export default function ProjectView() {
           console.log('PDF export cancelled by user.');
           return;
         }
-        console.warn('Direct PDF failed, falling back to browser print engine:', serverErr);
-      }
-
-      if (!downloaded && !controller.signal.aborted) {
-        await printDocumentDirectly(payload, `${(project?.name || 'document').replace(/\s+/g, '_')}_ReqSpec`);
+        console.warn('Direct PDF export notice:', serverErr);
+        alert("The server PDF compilation timed out or exceeded cloud memory limits for this large document (>100 pages). Please use the green 'Print / Save as PDF' button or 'Download .docx' for instant client-side generation.");
       }
     } catch (err) {
       if (err.name === 'AbortError' || controller.signal.aborted) {
