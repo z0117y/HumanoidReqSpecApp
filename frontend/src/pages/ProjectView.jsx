@@ -1455,6 +1455,33 @@ export default function ProjectView() {
         controller
       });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
+      let clientPageMap = {};
+      try {
+        const compiled = buildHtmlDocument({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily
+        });
+        if (compiled?.pageMap) {
+          clientPageMap = compiled.pageMap;
+        }
+      } catch (calcErr) {
+        console.debug('Client page map calculation notice:', calcErr);
+      }
+
       const payload = {
         project: {
           ...project,
@@ -1470,6 +1497,7 @@ export default function ProjectView() {
         guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
         revisionHistory,
         exportOptions,
+        clientPageMap,
         marginPreset: exportMarginPreset,
         fontSize: exportFontSize,
         fontFamily: exportFontFamily,
@@ -1521,6 +1549,33 @@ export default function ProjectView() {
         controller
       });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
+      let clientPageMap = {};
+      try {
+        const compiled = buildHtmlDocument({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily
+        });
+        if (compiled?.pageMap) {
+          clientPageMap = compiled.pageMap;
+        }
+      } catch (calcErr) {
+        console.debug('Client page map calculation notice:', calcErr);
+      }
+
       const payload = {
         project: {
           ...project,
@@ -1536,6 +1591,7 @@ export default function ProjectView() {
         guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
         revisionHistory,
         exportOptions,
+        clientPageMap,
         marginPreset: exportMarginPreset,
         fontSize: exportFontSize,
         fontFamily: exportFontFamily,
@@ -1576,6 +1632,33 @@ export default function ProjectView() {
         controller
       });
       const enrichedExportBlocks = buildEnrichedExportBlocks(projectBlocks);
+      let clientPageMap = {};
+      try {
+        const compiled = buildHtmlDocument({
+          project: {
+            ...project,
+            dateWritten: docMeta.dateWritten,
+            dateReviewed: docMeta.dateReviewed,
+            docStatus: docMeta.docStatus,
+            sectionsChanged: docMeta.sectionsChanged
+          },
+          projectBlocks: enrichedExportBlocks,
+          glossaryList: (glossaryList || []).filter(item => !item.term?.startsWith('__')),
+          acronymsList: (acronymsList || []).filter(item => !item.acronym?.startsWith('__')),
+          complianceList: (complianceList || []).filter(item => !item.standardId?.startsWith('__')),
+          guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
+          exportOptions,
+          marginPreset: exportMarginPreset,
+          fontSize: exportFontSize,
+          fontFamily: exportFontFamily
+        });
+        if (compiled?.pageMap) {
+          clientPageMap = compiled.pageMap;
+        }
+      } catch (calcErr) {
+        console.debug('Client page map calculation notice:', calcErr);
+      }
+
       const payload = {
         project: {
           ...project,
@@ -1591,6 +1674,7 @@ export default function ProjectView() {
         guidanceList: (guidanceList || []).filter(item => !item.guidanceId?.startsWith('__')),
         revisionHistory,
         exportOptions,
+        clientPageMap,
         marginPreset: exportMarginPreset,
         fontSize: exportFontSize,
         fontFamily: exportFontFamily,

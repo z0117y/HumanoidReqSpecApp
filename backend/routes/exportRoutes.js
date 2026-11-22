@@ -674,8 +674,11 @@ const extractImageMetadataCheerio = (img, block, idx, $, renumberInfo = null) =>
 };
 
 // Build complete hierarchical Table of Contents items with Clickable Navigation Anchors
-const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null, rtmData = []) => {
-    const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData);
+const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null, rtmData = [], clientPageMap = null) => {
+    const calculatedMap = calculateDocumentPages(options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData);
+    const pageMap = (clientPageMap && Object.keys(clientPageMap).length > 0)
+        ? { ...calculatedMap, ...clientPageMap }
+        : calculatedMap;
     const getPageNum = (id) => String(pageMap[id] || getSectionPageNum(id));
     const items = [];
 
@@ -1034,7 +1037,7 @@ async function getSharedBrowser() {
                     '--disable-gpu',
                     '--no-first-run',
                     '--no-zygote',
-                    '--single-process',
+                    ...(process.platform === 'linux' ? ['--single-process'] : []),
                     '--disable-extensions',
                     '--disable-background-networking',
                     '--disable-background-timer-throttling',
@@ -1186,7 +1189,11 @@ const buildHtmlDocument = (data) => {
                 return { ...sec, num, defaultNum: sec.defaultNum };
             });
 
-        const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const calculatedMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const clientMap = data?.clientPageMap || data?.pageMap;
+        const pageMap = (clientMap && Object.keys(clientMap).length > 0)
+            ? { ...calculatedMap, ...clientMap }
+            : calculatedMap;
         const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
 
         // Build HTML template
@@ -2001,7 +2008,7 @@ router.post('/pdf', async (req, res) => {
                     '--disable-gpu',
                     '--no-first-run',
                     '--no-zygote',
-                    '--single-process'
+                    ...(process.platform === 'linux' ? ['--single-process'] : [])
                 ]
             });
             page = await browser.newPage();
@@ -2027,78 +2034,7 @@ router.post('/pdf', async (req, res) => {
                 }
             }).catch(() => {});
 
-            // Pass 1: Render with outline bookmarks to measure physical sheet layout
-            const pass1Pdf = await page.pdf({
-                preferCSSPageSize: true,
-                format: 'A4',
-                outline: true
-            });
-
-            // Extract exact physical page numbers from PDF outline bookmarks
-            const { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage } = extractPageMapFromPdfBuffer(pass1Pdf);
-
-            // Update DOM with 100% exact physical page numbers for TOC, List of Figures, and List of Tables
-            await page.evaluate((secMap, titleMap, tblMap, figMap) => {
-                const clean = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
-                const normMap = {};
-                Object.entries(titleMap || {}).forEach(([t, p]) => {
-                    normMap[clean(t)] = p;
-                });
-
-                document.querySelectorAll('.toc-item').forEach(item => {
-                    const titleEl = item.querySelector('.toc-title');
-                    const pageEl = item.querySelector('.toc-page');
-                    if (titleEl && pageEl) {
-                        const text = titleEl.textContent.trim();
-                        const cleaned = clean(text);
-
-                        // 1. Exact title match
-                        if (normMap[cleaned]) {
-                            pageEl.textContent = String(normMap[cleaned]);
-                            return;
-                        }
-
-                        // 2. Table caption match
-                        const tblMatch = text.match(/Table\s+([\d.]+)/i);
-                        if (tblMatch) {
-                            const tblId = tblMatch[1].replace(/\.$/, '');
-                            if (tblMap && tblMap[tblId]) {
-                                pageEl.textContent = String(tblMap[tblId]);
-                                return;
-                            }
-                        }
-
-                        // 3. Figure caption match
-                        const figMatch = text.match(/Figure\s+([\d.]+)/i);
-                        if (figMatch) {
-                            const figId = figMatch[1].replace(/\.$/, '');
-                            if (figMap && figMap[figId]) {
-                                pageEl.textContent = String(figMap[figId]);
-                                return;
-                            }
-                        }
-
-                        // 4. Section number prefix match
-                        const match = text.match(/^([\d.]+)/);
-                        if (match) {
-                            const secId = match[1].replace(/\.$/, '');
-                            if (secMap && secMap[secId]) {
-                                pageEl.textContent = String(secMap[secId]);
-                                return;
-                            }
-                            const foundSec = secMap && Object.keys(secMap).find(k => k === secId || k.startsWith(secId + '.'));
-                            if (foundSec) {
-                                pageEl.textContent = String(secMap[foundSec]);
-                                return;
-                            }
-                        }
-                    }
-                });
-            }, sectionNumToPage, titleToPage, tableNumToPage, figureNumToPage).catch(e => {
-                console.warn('DOM page update warning:', e.message);
-            });
-
-            // Pass 2: Final PDF with exact physical page numbers, clickable bookmarks, and running headers/footers
+            // High-speed single-pass PDF generation with exact client-assisted page numbers, bookmarks, and running headers/footers
             const pdfBuffer = await page.pdf({
                 preferCSSPageSize: true,
                 format: 'A4',
@@ -2464,7 +2400,7 @@ router.post('/docx', async (req, res) => {
             docxChopH = 60;
         }
 
-        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, TableOfContents } = docx;
+        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, TableOfContents, Header, Footer, PageNumber } = docx;
 
         // Generate unique incremental bookmark IDs so Word correctly indexes every bookmark for internal navigation
         let docxBookmarkIdCounter = 1;
@@ -2513,7 +2449,11 @@ router.post('/docx', async (req, res) => {
                 return { ...sec, num, defaultNum: sec.defaultNum };
             });
 
-        const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const calculatedMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
+        const clientMap = req.body?.clientPageMap || req.body?.pageMap;
+        const pageMap = (clientMap && Object.keys(clientMap).length > 0)
+            ? { ...calculatedMap, ...clientMap }
+            : calculatedMap;
         const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
 
         // Group into sections: prelimChildren (Portrait), rtmChildren (Landscape), bodyChildren (Portrait)
@@ -2722,7 +2662,7 @@ router.post('/docx', async (req, res) => {
             })
         );
 
-        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData);
+        const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData, req.body?.clientPageMap);
 
         const tocCachedEntries = docxTocItems.map(item => ({
             title: item.title,
@@ -3189,16 +3129,82 @@ router.post('/docx', async (req, res) => {
             bodyChildren.push(new Paragraph({ children: [new PageBreak()] }));
         });
 
+        // Assemble Running Headers and Footers with Dynamic Word Page Number Fields
+        const commonHeader = new Header({
+            children: [
+                new Paragraph({
+                    border: { bottom: { color: "CBD5E1", size: 6, style: docx.BorderStyle.SINGLE, space: 4 } },
+                    children: [
+                        new TextRun({
+                            text: `${project.name || 'Humanoid Requirement Specification'} - Requirement Specification`,
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        }),
+                        new TextRun({
+                            text: `\t\tVersion ${project.docVersion || 'v1.0'}`,
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        })
+                    ]
+                })
+            ]
+        });
+
+        const commonFooter = new Footer({
+            children: [
+                new Paragraph({
+                    border: { top: { color: "CBD5E1", size: 6, style: docx.BorderStyle.SINGLE, space: 4 } },
+                    children: [
+                        new TextRun({
+                            text: "Confidential & Proprietary",
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        }),
+                        new TextRun({
+                            text: "\t\tPage ",
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        }),
+                        new TextRun({
+                            children: [PageNumber.CURRENT],
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        }),
+                        new TextRun({
+                            text: " of ",
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        }),
+                        new TextRun({
+                            children: [PageNumber.TOTAL_PAGES],
+                            font: fontConfig.docxName,
+                            size: 16,
+                            color: "64748B"
+                        })
+                    ]
+                })
+            ]
+        });
+
         // Assemble Multi-Section Document: Section 1 Portrait, Section 2 Landscape (RTM), Section 3 Portrait (Body)
         const docSections = [];
 
         docSections.push({
             properties: {
+                titlePage: Boolean(options.includeCoverPage !== false),
                 page: {
                     margin: marginConfig.dxa,
                     size: { orientation: docx.PageOrientation.PORTRAIT }
                 }
             },
+            headers: { default: commonHeader },
+            footers: { default: commonFooter },
             children: prelimChildren
         });
 
@@ -3210,6 +3216,8 @@ router.post('/docx', async (req, res) => {
                         size: { orientation: docx.PageOrientation.LANDSCAPE }
                     }
                 },
+                headers: { default: commonHeader },
+                footers: { default: commonFooter },
                 children: rtmChildren
             });
         }
@@ -3222,6 +3230,8 @@ router.post('/docx', async (req, res) => {
                         size: { orientation: docx.PageOrientation.PORTRAIT }
                     }
                 },
+                headers: { default: commonHeader },
+                footers: { default: commonFooter },
                 children: bodyChildren
             });
         }

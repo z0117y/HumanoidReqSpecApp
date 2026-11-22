@@ -1736,7 +1736,7 @@ export const buildHtmlDocument = (data) => {
 </body>
 </html>`;
 
-    return { html, project, marginConfig, fontConfig };
+    return { html, project, marginConfig, fontConfig, pageMap };
 };
 
 /**
