@@ -1302,7 +1302,7 @@ export default function ProjectView() {
   };
 
   // High-performance multi-tier export fetch with direct cloud backend, edge fallback, and spin-up patience
-  const fetchExportApi = async (endpoint, payload, maxAttempts = 2, userAbortSignal = null) => {
+  const fetchExportApi = async (endpoint, payload, maxAttempts = 3, userAbortSignal = null) => {
     const urls = [];
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       urls.push('http://localhost:5000' + endpoint);
@@ -1319,6 +1319,7 @@ export default function ProjectView() {
 
     const candidates = Array.from(new Set(urls));
     let lastErr = null;
+    let lastStatusCode = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       for (const url of candidates) {
@@ -1350,6 +1351,7 @@ export default function ProjectView() {
           }
 
           if (response.ok) return response;
+          lastStatusCode = response.status;
           const errJson = await response.json().catch(() => ({}));
           lastErr = new Error(errJson.error || `Server responded with ${response.status}`);
         } catch (err) {
@@ -1366,9 +1368,10 @@ export default function ProjectView() {
         abortErr.name = 'AbortError';
         throw abortErr;
       }
-      // If initial attempt failed, wait 1.5 seconds for cloud server spin-up before retrying
+      // If initial attempt failed (especially with 503 while Render wakes up), wait with backoff before retrying
       if (attempt < maxAttempts) {
-        await new Promise(r => setTimeout(r, 1500));
+        const delay = lastStatusCode === 503 ? 3500 : 1500;
+        await new Promise(r => setTimeout(r, delay));
       }
     }
     throw lastErr || new Error('Export service is unreachable. The cloud server may be waking up.');
@@ -1475,7 +1478,7 @@ export default function ProjectView() {
 
       let downloaded = false;
       try {
-        const response = await fetchExportApi('/api/exports/pdf', payload, 2, controller.signal);
+        const response = await fetchExportApi('/api/exports/pdf', payload, 3, controller.signal);
         const blob = await response.blob();
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1542,7 +1545,7 @@ export default function ProjectView() {
         signatureScale: exportSignatureScale
       };
 
-      const response = await fetchExportApi('/api/exports/docx', payload, 2, controller.signal);
+      const response = await fetchExportApi('/api/exports/docx', payload, 3, controller.signal);
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
