@@ -183,109 +183,133 @@ export default function EditProject() {
   };
 
   useEffect(() => {
+    let isCancelled = false;
     const fetchProject = async () => {
       try {
-        const { data, error } = await resolveProjectByIdentifier(routeIdentifier, supabase, user?.id, user?.email);
+        if (!routeIdentifier) return;
 
-        if (error) throw error;
+        let targetProjectId = extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
+        let projectData = null;
 
-        if (data) {
-          setResolvedId(data.project_id);
-          setBasicInfo({
-            projectName: data.project_name || '',
-            acquirer: data.acquirer || '',
-            robotName: data.humanoid_name || '',
-            description: data.description || ''
-          });
-          if (data.keywords) {
-            setKeywords(data.keywords.split(', ').filter(Boolean));
-          } else {
-            setKeywords([]);
+        if (targetProjectId) {
+          const { data, error } = await supabase
+            .from('projects')
+            .select('*')
+            .eq('project_id', targetProjectId)
+            .maybeSingle();
+          if (!error && data) {
+            projectData = data;
           }
-          setStatus(data.status || 'Draft');
-          if (data.doc_version) {
-            setDocVersion(data.doc_version);
-          }
-          if (data.release_date) {
-            setReleaseDate(data.release_date);
-          }
+        }
 
-          // Fetch docMeta from document_setup for dateWritten and dateReviewed
+        if (!projectData) {
+          const { data, error } = await resolveProjectByIdentifier(routeIdentifier, supabase, user?.id, user?.email);
+          if (error) throw error;
+          projectData = data;
+        }
+
+        if (!projectData) {
+          throw new Error(`Project "${routeIdentifier}" could not be found.`);
+        }
+
+        const currentProjectId = projectData.project_id;
+        if (isCancelled) return;
+        setResolvedId(currentProjectId);
+
+        setBasicInfo({
+          projectName: projectData.project_name || '',
+          acquirer: projectData.acquirer || '',
+          robotName: projectData.humanoid_name || '',
+          description: projectData.description || ''
+        });
+        if (projectData.keywords) {
+          setKeywords(projectData.keywords.split(', ').filter(Boolean));
+        } else {
+          setKeywords([]);
+        }
+        setStatus(projectData.status || 'Draft');
+        if (projectData.doc_version) {
+          setDocVersion(projectData.doc_version);
+        }
+        if (projectData.release_date) {
+          setReleaseDate(projectData.release_date);
+        }
+
+        // Fetch docMeta from document_setup for dateWritten and dateReviewed
+        try {
+          const { data: docMetaRow } = await supabase
+            .from('document_setup')
+            .select('value')
+            .eq('project_id', currentProjectId)
+            .eq('key', '__DOC_META__')
+            .maybeSingle();
+
+          if (docMetaRow?.value) {
+            const parsedMeta = JSON.parse(docMetaRow.value);
+            if (parsedMeta.dateWritten) setDateWritten(parsedMeta.dateWritten.replace(/\//g, '-'));
+            if (parsedMeta.dateReviewed) setDateReviewed(parsedMeta.dateReviewed.replace(/\//g, '-'));
+          }
+        } catch (e) {
+          console.debug('Error loading docMeta in EditProject:', e);
+        }
+        if (projectData.written_by) {
+          setWriters(projectData.written_by.split(', ').filter(Boolean));
+        } else {
+          setWriters([]);
+        }
+        if (projectData.reviewed_by) {
+          setReviewers(projectData.reviewed_by.split(', ').filter(Boolean));
+        } else {
+          setReviewers([]);
+        }
+        if (projectData.active_req_types) {
+          const normalized = projectData.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`);
+          setSelectedReqTypes(normalized);
+          setOriginalReqTypes(normalized);
+        }
+        if (projectData.approvers) {
           try {
-            const { data: docMetaRow } = await supabase
-              .from('document_setup')
-              .select('value')
-              .eq('project_id', id)
-              .eq('key', '__DOC_META__')
-              .maybeSingle();
-
-            if (docMetaRow?.value) {
-              const parsedMeta = JSON.parse(docMetaRow.value);
-              if (parsedMeta.dateWritten) setDateWritten(parsedMeta.dateWritten.replace(/\//g, '-'));
-              if (parsedMeta.dateReviewed) setDateReviewed(parsedMeta.dateReviewed.replace(/\//g, '-'));
+            const parsed = JSON.parse(projectData.approvers);
+            if (Array.isArray(parsed)) {
+              setApprovers(parsed);
+            } else {
+              throw new Error('Not an array');
             }
           } catch (e) {
-            console.debug('Error loading docMeta in EditProject:', e);
-          }
-          if (data.written_by) {
-            setWriters(data.written_by.split(', ').filter(Boolean));
-          } else {
-            setWriters([]);
-          }
-          if (data.reviewed_by) {
-            setReviewers(data.reviewed_by.split(', ').filter(Boolean));
-          } else {
-            setReviewers([]);
-          }
-          if (data.active_req_types) {
-            const normalized = data.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`);
-            setSelectedReqTypes(normalized);
-            setOriginalReqTypes(normalized);
-          }
-          if (data.approvers) {
-            try {
-              const parsed = JSON.parse(data.approvers);
-              if (Array.isArray(parsed)) {
-                setApprovers(parsed);
-              } else {
-                throw new Error('Not an array');
-              }
-            } catch (e) {
-              const list = data.approvers.split(', ').map((str, idx) => {
-                const match = str.match(/(.*?)\s*\((.*)\)/);
-                if (match) {
-                  return {
-                    id: idx,
-                    name: match[1].trim(),
-                    signature: match[2].trim(),
-                    role: 'Approver',
-                    chop: null,
-                    signedAt: null
-                  };
-                }
+            const list = projectData.approvers.split(', ').map((str, idx) => {
+              const match = str.match(/(.*?)\s*\((.*)\)/);
+              if (match) {
                 return {
                   id: idx,
-                  name: str.trim(),
-                  signature: '',
+                  name: match[1].trim(),
+                  signature: match[2].trim(),
                   role: 'Approver',
                   chop: null,
                   signedAt: null
                 };
-              });
-              setApprovers(list);
-            }
-          } else {
-            setApprovers([]);
+              }
+              return {
+                id: idx,
+                name: str.trim(),
+                signature: '',
+                role: 'Approver',
+                chop: null,
+                signedAt: null
+              };
+            });
+            setApprovers(list);
           }
+        } else {
+          setApprovers([]);
         }
 
         // Fetch creator's profile if available
         let creatorProfile = null;
-        if (data.created_by) {
+        if (projectData.created_by) {
           const { data: creatorData } = await supabase
             .from('profiles')
             .select('username, email')
-            .eq('id', data.created_by)
+            .eq('id', projectData.created_by)
             .single();
           creatorProfile = creatorData;
         }
@@ -294,83 +318,84 @@ export default function EditProject() {
         const { data: membersData, error: membersError } = await supabase
           .from('project_members')
           .select('*, profiles(username, email)')
-          .eq('project_id', id);
+          .eq('project_id', currentProjectId);
 
         if (membersError) throw membersError;
 
+        let loadedTeam = [];
         if (membersData) {
-          const loadedTeam = membersData.map(m => ({
+          loadedTeam = membersData.map(m => ({
             name: m.profiles?.username || m.profiles?.email?.split('@')[0] || 'Unknown',
             email: m.profiles?.email || '',
             role: m.role
           }));
-
-          if (creatorProfile) {
-            const creatorEmail = creatorProfile.email;
-            const hasCreator = loadedTeam.some(m => m.email.toLowerCase() === creatorEmail.toLowerCase());
-            if (!hasCreator) {
-              loadedTeam.unshift({
-                name: creatorProfile.username || creatorEmail.split('@')[0] || 'Leader',
-                email: creatorEmail,
-                role: 'Leader'
-              });
-            }
-          }
-          setTeam(loadedTeam);
-          setOriginalTeam(loadedTeam);
-
-          // Snapshot initial state to detect "No changes" on save (UAT-12 fix)
-          const loadedKeywords = data.keywords ? data.keywords.split(', ').filter(Boolean) : [];
-          const loadedWriters = data.written_by ? data.written_by.split(', ').filter(Boolean) : [];
-          const loadedReviewers = data.reviewed_by ? data.reviewed_by.split(', ').filter(Boolean) : [];
-          const loadedReqTypes = data.active_req_types ? data.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`) : [];
-          
-          let parsedApproversList = [];
-          if (data.approvers) {
-            try {
-              const parsed = JSON.parse(data.approvers);
-              if (Array.isArray(parsed)) parsedApproversList = parsed;
-            } catch (e) {
-              parsedApproversList = data.approvers.split(', ').map((str, idx) => {
-                const match = str.match(/(.*?)\s*\((.*)\)/);
-                return {
-                  id: idx,
-                  name: match ? match[1].trim() : str.trim(),
-                  signature: match ? match[2].trim() : '',
-                  role: 'Approver',
-                  chop: null,
-                  signedAt: null
-                };
-              });
-            }
-          }
-
-          setInitialState({
-            projectName: data.project_name || '',
-            robotName: data.humanoid_name || '',
-            acquirer: data.acquirer || '',
-            description: data.description || '',
-            keywords: loadedKeywords,
-            status: data.status || 'Draft',
-            docVersion: data.doc_version || 'v1.0',
-            releaseDate: data.release_date || '',
-            dateWritten: dateWritten || '',
-            dateReviewed: dateReviewed || '',
-            writers: loadedWriters,
-            reviewers: loadedReviewers,
-            approvers: parsedApproversList,
-            selectedReqTypes: loadedReqTypes,
-            team: loadedTeam
-          });
         }
+
+        if (creatorProfile) {
+          const creatorEmail = creatorProfile.email;
+          const hasCreator = loadedTeam.some(m => m.email.toLowerCase() === creatorEmail.toLowerCase());
+          if (!hasCreator) {
+            loadedTeam.unshift({
+              name: creatorProfile.username || creatorEmail.split('@')[0] || 'Leader',
+              email: creatorEmail,
+              role: 'Leader'
+            });
+          }
+        }
+        setTeam(loadedTeam);
+        setOriginalTeam(loadedTeam);
+
+        // Snapshot initial state to detect "No changes" on save (UAT-12 fix)
+        const loadedKeywords = projectData.keywords ? projectData.keywords.split(', ').filter(Boolean) : [];
+        const loadedWriters = projectData.written_by ? projectData.written_by.split(', ').filter(Boolean) : [];
+        const loadedReviewers = projectData.reviewed_by ? projectData.reviewed_by.split(', ').filter(Boolean) : [];
+        const loadedReqTypes = projectData.active_req_types ? projectData.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`) : [];
+        
+        let parsedApproversList = [];
+        if (projectData.approvers) {
+          try {
+            const parsed = JSON.parse(projectData.approvers);
+            if (Array.isArray(parsed)) parsedApproversList = parsed;
+          } catch (e) {
+            parsedApproversList = projectData.approvers.split(', ').map((str, idx) => {
+              const match = str.match(/(.*?)\s*\((.*)\)/);
+              return {
+                id: idx,
+                name: match ? match[1].trim() : str.trim(),
+                signature: match ? match[2].trim() : '',
+                role: 'Approver',
+                chop: null,
+                signedAt: null
+              };
+            });
+          }
+        }
+
+        setInitialState({
+          projectName: projectData.project_name || '',
+          robotName: projectData.humanoid_name || '',
+          acquirer: projectData.acquirer || '',
+          description: projectData.description || '',
+          keywords: loadedKeywords,
+          status: projectData.status || 'Draft',
+          docVersion: projectData.doc_version || 'v1.0',
+          releaseDate: projectData.release_date || '',
+          dateWritten: dateWritten || '',
+          dateReviewed: dateReviewed || '',
+          writers: loadedWriters,
+          reviewers: loadedReviewers,
+          approvers: parsedApproversList,
+          selectedReqTypes: loadedReqTypes,
+          team: loadedTeam
+        });
       } catch (err) {
         console.error('Error fetching project:', err);
       }
     };
-    if (id) {
-      fetchProject();
-    }
-  }, [id]);
+
+    fetchProject();
+    return () => { isCancelled = true; };
+  }, [routeIdentifier, user?.id]);
 
   const mapToBlockKey = (type) => {
     if (type.includes('Business')) return 'BusinessRS';
@@ -424,6 +449,11 @@ export default function EditProject() {
 
   const saveProjectChanges = async () => {
     if (isSavingRef.current || isSaving) return;
+    const targetProjectId = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
+    if (!targetProjectId || !isUuid(targetProjectId)) {
+      alert("Error: Cannot save changes because the project ID could not be resolved. Please reload the page and try again.");
+      return;
+    }
     isSavingRef.current = true;
     setIsSaving(true);
     try {
@@ -445,7 +475,7 @@ export default function EditProject() {
           active_req_types: sortedReqTypes,
           status: status
         })
-        .eq('project_id', id);
+        .eq('project_id', targetProjectId);
 
       if (error) throw error;
 
@@ -471,7 +501,7 @@ export default function EditProject() {
             const userId = profileMap[m.email.toLowerCase()];
             if (!userId) return null;
             return {
-              project_id: id,
+              project_id: targetProjectId,
               user_id: userId,
               role: m.role
             };
@@ -500,7 +530,7 @@ export default function EditProject() {
             const { data: dbMembers } = await supabase
               .from('project_members')
               .select('user_id')
-              .eq('project_id', id);
+              .eq('project_id', targetProjectId);
 
             if (dbMembers) {
               const toRemove = dbMembers
@@ -511,7 +541,7 @@ export default function EditProject() {
                 await supabase
                   .from('project_members')
                   .delete()
-                  .eq('project_id', id)
+                  .eq('project_id', targetProjectId)
                   .in('user_id', toRemove);
               }
             }
@@ -534,7 +564,7 @@ export default function EditProject() {
         const { error: deleteSecError } = await supabase
           .from('document_sections')
           .delete()
-          .eq('project_id', id)
+          .eq('project_id', targetProjectId)
           .in('section_type', unselectedKeys);
         if (deleteSecError) throw deleteSecError;
       }
@@ -549,7 +579,7 @@ export default function EditProject() {
         const { data: sections, error: fetchSecError } = await supabase
           .from('document_sections')
           .select('doc_section, section_id')
-          .eq('project_id', id)
+          .eq('project_id', targetProjectId)
           .eq('section_type', key);
 
         if (fetchSecError) throw fetchSecError;
@@ -574,7 +604,7 @@ export default function EditProject() {
         const { data: existingMetaRow } = await supabase
           .from('document_setup')
           .select('*')
-          .eq('project_id', id)
+          .eq('project_id', targetProjectId)
           .eq('key', '__DOC_META__')
           .maybeSingle();
 
@@ -589,9 +619,9 @@ export default function EditProject() {
           docStatus: status === 'Completed' || status === 'Final' ? 'Final' : 'Draft'
         };
 
-        await supabase.from('document_setup').delete().eq('project_id', id).eq('key', '__DOC_META__');
+        await supabase.from('document_setup').delete().eq('project_id', targetProjectId).eq('key', '__DOC_META__');
         await supabase.from('document_setup').insert([{
-          project_id: id,
+          project_id: targetProjectId,
           entry_type: 'Guidance',
           key: '__DOC_META__',
           value: JSON.stringify(updatedMeta)
@@ -604,12 +634,12 @@ export default function EditProject() {
       try {
         const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
         const updatedSlug = getProjectSlug(
-          { project_id: id, project_name: basicInfo.projectName, humanoid_name: basicInfo.robotName },
+          { project_id: targetProjectId, project_name: basicInfo.projectName, humanoid_name: basicInfo.robotName },
           allProjects || []
         );
-        navigate(`/project/${updatedSlug || id}`);
+        navigate(`/project/${updatedSlug || targetProjectId}`);
       } catch (navErr) {
-        navigate(`/project/${id}`);
+        navigate(`/project/${targetProjectId}`);
       }
     } catch (err) {
       console.error('Error updating project:', err);
@@ -621,12 +651,17 @@ export default function EditProject() {
   };
 
   const handleDelete = async () => {
+    const targetProjectId = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
+    if (!targetProjectId || !isUuid(targetProjectId)) {
+      alert("Error: Cannot delete project because the project ID could not be resolved. Please reload the page and try again.");
+      return;
+    }
     if (window.confirm('Are you sure you want to delete this project? All associated specification blocks, requirements, and comments will be permanently removed.')) {
       try {
         const { error } = await supabase
           .from('projects')
           .delete()
-          .eq('project_id', id);
+          .eq('project_id', targetProjectId);
 
         if (error) throw error;
 

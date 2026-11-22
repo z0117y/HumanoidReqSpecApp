@@ -2697,7 +2697,7 @@ export default function ProjectView() {
     
     // Automatically keep Table 1.1 Version and Supabase project.doc_version linked to latest revision
     const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
-    if (latestVer) {
+    if (latestVer && id && isUuid(id)) {
       try {
         await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
         setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
@@ -2721,11 +2721,13 @@ export default function ProjectView() {
       const updated = revisionHistory.filter((_, i) => i !== index);
       await saveRevisionHistory(updated);
       const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
-      try {
-        await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
-        setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
-      } catch (err) {
-        console.error('Error syncing version to project on delete:', err);
+      if (latestVer && id && isUuid(id)) {
+        try {
+          await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+          setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
+        } catch (err) {
+          console.error('Error syncing version to project on delete:', err);
+        }
       }
     }
   };
@@ -3376,7 +3378,10 @@ export default function ProjectView() {
               </div>
               {project?.role === 'Project Leader' && (
                 <button 
-                  onClick={() => navigate(`/edit-project/${id || 1}`)} 
+                  onClick={() => {
+                    const targetId = project?.project_id || resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null) || routeIdentifier;
+                    navigate(`/edit-project/${targetId}`);
+                  }} 
                   className="flex items-center px-4 py-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-300 border border-indigo-100/50 dark:border-indigo-800/60 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
                 >
                   <Edit className="w-3.5 h-3.5 mr-1.5" /> Edit Project Details
