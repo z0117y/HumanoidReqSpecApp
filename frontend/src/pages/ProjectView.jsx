@@ -1310,8 +1310,10 @@ export default function ProjectView() {
     // 1. Direct Render Cloud backend (Fastest: ~400ms for DOCX, ~2.5s for PDF vs 9s via Vercel proxy)
     urls.push(`https://humanoidreqspecapp.onrender.com${endpoint}`);
 
-    // 2. Same-origin proxy via Vercel Edge rewrite (Reliable fallback if direct Render has network or firewall delay)
-    urls.push(endpoint);
+    // 2. Same-origin proxy via Vercel Edge rewrite (Reliable fallback for fast docx/html; bypass for PDF to avoid Vercel 10s gateway timeout)
+    if (endpoint !== '/api/exports/pdf') {
+      urls.push(endpoint);
+    }
 
     if (BACKEND_URL && !BACKEND_URL.includes('onrender.com') && !BACKEND_URL.includes('vercel.app')) {
       urls.push(`${BACKEND_URL}${endpoint}`);
@@ -1330,8 +1332,8 @@ export default function ProjectView() {
         }
         try {
           const controller = new AbortController();
-          // Allow up to 65 seconds for massive 80+ page specifications to compile and stream
-          const timeoutMs = 65000;
+          // Allow up to 90 seconds for cold cloud instances or massive 75+ page specifications to compile and stream
+          const timeoutMs = 90000;
           const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
           const onUserAbort = () => controller.abort();
@@ -1523,7 +1525,11 @@ export default function ProjectView() {
           return;
         }
         console.warn('Direct PDF export notice:', serverErr);
-        alert("The server PDF compilation timed out or exceeded cloud memory limits for this large document (>100 pages). Please use the green 'Print / Save as PDF' button or 'Download .docx' for instant client-side generation.");
+        const isWarmingUp = (serverErr.message || '').includes('503') || (serverErr.message || '').includes('abort');
+        alert(isWarmingUp 
+          ? "The cloud PDF server was warming up from idle sleep. Please click 'Download .pdf' once more (the instance is now warmed up), or use 'Download .docx' / 'Print / Save as PDF'."
+          : "The server PDF export took longer than expected: " + (serverErr.message || "Please try again or use 'Download .docx'.")
+        );
       }
     } catch (err) {
       if (err.name === 'AbortError' || controller.signal.aborted) {
