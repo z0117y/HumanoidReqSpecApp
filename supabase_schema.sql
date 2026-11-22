@@ -21,9 +21,10 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 -- Profiles Policies
 DROP POLICY IF EXISTS "Allow public read access to profiles" ON public.profiles;
-CREATE POLICY "Allow public read access to profiles" 
+DROP POLICY IF EXISTS "Read profiles" ON public.profiles;
+CREATE POLICY "Read profiles" 
     ON public.profiles FOR SELECT 
-    USING (true);
+    USING (auth.role() = 'authenticated');
 
 DROP POLICY IF EXISTS "Allow users to update their own profile" ON public.profiles;
 CREATE POLICY "Allow users to update their own profile" 
@@ -81,10 +82,23 @@ CREATE TABLE IF NOT EXISTS public.project_members (
 
 ALTER TABLE public.project_members ENABLE ROW LEVEL SECURITY;
 
+-- Helper function to check project membership & creator status without RLS recursion
+CREATE OR REPLACE FUNCTION public.is_project_member(pid uuid)
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.project_members 
+    WHERE project_id = pid AND user_id = auth.uid()
+  )
+  OR EXISTS (
+    SELECT 1 FROM public.projects 
+    WHERE project_id = pid AND created_by = auth.uid()
+  );
+$$;
+
 DROP POLICY IF EXISTS "Read project members" ON public.project_members;
 CREATE POLICY "Read project members" 
     ON public.project_members FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (public.is_project_member(project_id));
 
 DROP POLICY IF EXISTS "Write project members" ON public.project_members;
 DROP POLICY IF EXISTS "Insert project members" ON public.project_members;
@@ -174,15 +188,12 @@ ALTER TABLE public.document_sections ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Read document sections" ON public.document_sections;
 CREATE POLICY "Read document sections" 
     ON public.document_sections FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (public.is_project_member(project_id));
 
 DROP POLICY IF EXISTS "Write document sections" ON public.document_sections;
 CREATE POLICY "Write document sections" 
     ON public.document_sections FOR ALL 
-    USING (
-        auth.role() = 'authenticated' AND 
-        project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid())
-    );
+    USING (public.is_project_member(project_id));
 
 
 -- 5. Requirements Table
@@ -205,15 +216,12 @@ ALTER TABLE public.requirements ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Read requirements" ON public.requirements;
 CREATE POLICY "Read requirements" 
     ON public.requirements FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (public.is_project_member(project_id));
 
 DROP POLICY IF EXISTS "Write requirements" ON public.requirements;
 CREATE POLICY "Write requirements" 
     ON public.requirements FOR ALL 
-    USING (
-        auth.role() = 'authenticated' AND 
-        project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid())
-    );
+    USING (public.is_project_member(project_id));
 
 
 -- 6. Document Setup Table (Unified Glossary, Acronyms, & Compliance)
@@ -231,15 +239,12 @@ ALTER TABLE public.document_setup ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Read document_setup" ON public.document_setup;
 CREATE POLICY "Read document_setup" 
     ON public.document_setup FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (public.is_project_member(project_id));
 
 DROP POLICY IF EXISTS "Write document_setup" ON public.document_setup;
 CREATE POLICY "Write document_setup" 
     ON public.document_setup FOR ALL 
-    USING (
-        auth.role() = 'authenticated' AND 
-        project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid())
-    );
+    USING (public.is_project_member(project_id));
 
 
 -- 7. Feedback Table

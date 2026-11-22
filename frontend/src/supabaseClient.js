@@ -8,3 +8,8 @@ if (!supabaseUrl || !supabaseAnonKey) {
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+// Expose to window for testing & debugging in browser DevTools console
+if (typeof window !== 'undefined') {
+  window.supabase = supabase;
+}
