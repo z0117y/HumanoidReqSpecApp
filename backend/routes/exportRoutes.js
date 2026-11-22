@@ -368,38 +368,61 @@ const CHAPTER_PAGE_LENGTHS = {
     'SoftwareRS': 11
 };
 
-// Dynamic page offset calculator matching actual 87-sheet document layout
+// Dynamic physical layout page calculator based on real block presence and content density
 const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks = {}, complianceList = [], guidanceList = [], glossaryList = [], acronymsList = [], rtmData = []) => {
     const pageMap = {};
     pageMap['cover'] = 1;
+    pageMap['1'] = 2;
+    pageMap['1.1'] = 2;
 
-    let curPage = 2;
-    pageMap['1'] = curPage;
-    pageMap['1.1'] = curPage;
+    // Estimate number of TOC items to calculate TOC page span
+    let totalToc = 10;
+    (sectionOrder || []).forEach(sec => {
+        if (!options[sec.key]) return;
+        totalToc++;
+        const blocks = projectBlocks[sec.key] || 
+                       (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                        sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                        sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                        sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        totalToc += blocks.filter(b => b && !b.disabled).length;
+    });
+
+    // An A4 page comfortably accommodates ~24 TOC entries
+    const tocPages = Math.max(1, Math.ceil(totalToc / 24));
     pageMap['1.2'] = 3;
-    pageMap['1.3'] = 5;
-    pageMap['1.4'] = 5;
+    pageMap['1.3'] = 3 + Math.min(tocPages - 1, Math.floor(totalToc * 0.4 / 24));
+    pageMap['1.4'] = 3 + Math.min(tocPages - 1, Math.floor(totalToc * 0.6 / 24));
 
-    // References & Glossary
+    let curPage = 3 + tocPages;
+
+    // References, Glossary, Acronyms
     if (options.glossary !== false) {
-        pageMap['1.5'] = 5;
-        pageMap['1.5.1'] = 5;
-        pageMap['1.5.2'] = 5;
-        pageMap['1.6'] = 6;
-        pageMap['1.7'] = 8;
-        curPage = 11;
-    } else {
-        curPage = 6;
+        pageMap['1.5'] = curPage;
+        pageMap['1.5.1'] = curPage;
+        pageMap['1.5.2'] = curPage;
+        const refRows = (complianceList || []).length + (guidanceList || []).length;
+        const refPages = Math.max(1, Math.ceil(refRows / 14));
+        curPage += refPages;
+
+        pageMap['1.6'] = curPage;
+        const termPages = Math.max(1, Math.ceil((glossaryList || []).length / 12));
+        curPage += termPages;
+
+        pageMap['1.7'] = curPage;
+        const acrPages = Math.max(1, Math.ceil((acronymsList || []).length / 16));
+        curPage += acrPages;
     }
 
-    // Section 2: RTM (starts at Page 11 if glossary present; takes 4 landscape pages)
+    // Section 2: Requirements Traceability Matrix (RTM) - Landscape format
     if (options.rtm !== false) {
         pageMap['2'] = curPage;
-        curPage += 4;
+        const rtmRows = (rtmData || []).length;
+        const rtmPages = Math.max(1, Math.ceil(Math.max(1, rtmRows) / 18));
+        curPage += rtmPages;
     }
 
     // Specification Chapters (BusinessRS, StakeholderRS, SystemRS, SoftwareRS)
-    // When both Glossary & RTM are selected: curPage = 11 + 4 = 15! Section 3.1 starts at Page 15!
     (sectionOrder || []).forEach(sec => {
         if (!options[sec.key]) return;
 
@@ -407,30 +430,43 @@ const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks =
         pageMap[String(sec.num)] = chapStart;
         pageMap[String(sec.defaultNum)] = chapStart;
 
-        // Baseline page for this chapter
-        const baseStart = HTG_BASE_PAGES[String(sec.defaultNum)] || 15;
-        const chapOffset = chapStart - baseStart;
+        const blocks = projectBlocks[sec.key] || 
+                       (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                        sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                        sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                        sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
 
-        // Map every subsection within this chapter
-        Object.keys(HTG_BASE_PAGES).forEach(k => {
-            if (k.startsWith(sec.defaultNum + '.')) {
-                const subBase = HTG_BASE_PAGES[k];
-                const realPage = Math.max(chapStart, subBase + chapOffset);
-                pageMap[k] = realPage;
+        let chapCurPage = chapStart;
+        let accWeight = 0;
 
-                // Also map renumbered ID if consecutive renumbering is active
-                if (options.renumberConsecutively && sec.num !== sec.defaultNum) {
-                    const renumberedKey = `${sec.num}.${k.slice(String(sec.defaultNum).length + 1)}`;
-                    pageMap[renumberedKey] = realPage;
+        blocks.forEach(b => {
+            if (!b || b.disabled) return;
+            pageMap[b.id] = chapCurPage;
+            if (options.renumberConsecutively && sec.num !== sec.defaultNum) {
+                const origPrefix = String(sec.defaultNum);
+                if (b.id && b.id.startsWith(origPrefix + '.')) {
+                    pageMap[`${sec.num}.${b.id.slice(origPrefix.length + 1)}`] = chapCurPage;
                 }
+            }
+
+            const cleanContent = (b.content || '').replace(/src="data:image\/[^;]+;base64,[^"]+"/g, '');
+            const textLen = cleanContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
+            const hasTable = cleanContent.includes('<table');
+            const hasImg = cleanContent.includes('<img') || cleanContent.includes('<figure');
+            const weight = textLen + (hasTable ? 650 : 0) + (hasImg ? 650 : 0);
+            accWeight += weight;
+
+            if (accWeight >= 1600) {
+                const add = Math.floor(accWeight / 1600);
+                chapCurPage += add;
+                accWeight = accWeight % 1600;
             }
         });
 
-        // Advance curPage by the calibrated physical length of this chapter
-        const chapLen = CHAPTER_PAGE_LENGTHS[sec.key] || 14;
-        curPage = chapStart + chapLen;
+        curPage = Math.max(chapStart + 1, chapCurPage + (accWeight > 0 ? 1 : 0));
     });
 
+    pageMap['__total__'] = curPage - 1;
     return pageMap;
 };
 
@@ -930,12 +966,16 @@ const getExecutablePath = () => {
         }
     }
 
-    // 4. Standard Linux system paths
+    // 4. Standard Linux and Windows system paths
     const systemPaths = [
         '/usr/bin/google-chrome-stable',
         '/usr/bin/google-chrome',
         '/usr/bin/chromium',
-        '/usr/bin/chromium-browser'
+        '/usr/bin/chromium-browser',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
     ];
     for (const p of systemPaths) {
         if (fs.existsSync(p)) {
@@ -1275,12 +1315,21 @@ const buildHtmlDocument = (data) => {
       font-weight: 700;
       color: #0f172a;
     }
-    .table-caption {
+    .table-caption, h5.table-caption {
       font-style: italic;
       font-size: 9pt;
       font-weight: 600;
       color: #475569;
+      margin-top: 8px;
       margin-bottom: 4px;
+    }
+    .figure-caption, h5.figure-caption {
+      font-style: italic;
+      font-size: 9.5pt;
+      font-weight: 700;
+      color: #334155;
+      margin: 6px 0 0 0;
+      text-align: center;
     }
     figure, figure.diagram-figure, figure.srs-figure {
       text-align: center;
@@ -1466,7 +1515,7 @@ const buildHtmlDocument = (data) => {
             html += `
   <h1 id="sec-1">1. Project Details</h1>
   <h2 id="sec-1-1">1.1. Document Identification Details</h2>
-  <div class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</div>
+  <h5 class="table-caption" id="tab-1-1">Table 1.1: Document Identification Details</h5>
   <table>
     <tbody>
       <tr><th style="width: 32%;">Title of document</th><td>Humanoid Requirements Specification for ${project.name}</td></tr>
@@ -1511,7 +1560,7 @@ const buildHtmlDocument = (data) => {
   </table>
 
   <h2>Revision History</h2>
-  <div class="table-caption" id="tab-1-2">Table 1.2: Document Revision History</div>
+  <h5 class="table-caption" id="tab-1-2">Table 1.2: Document Revision History</h5>
   <table>
     <thead>
       <tr>
@@ -1590,7 +1639,7 @@ const buildHtmlDocument = (data) => {
   <div class="page-break"></div>
   <h2 id="sec-1-5">1.5. References</h2>
   <h3 id="sec-1-5-1">1.5.1. Compliance</h3>
-  <div class="table-caption" id="tab-1-5-1">Table 1.5.1: Compliance Standards</div>
+  <h5 class="table-caption" id="tab-1-5-1">Table 1.5.1: Compliance Standards</h5>
   <table>
     <thead><tr><th style="width: 35%;">Standard ID</th><th style="width: 65%;">Title / Scope</th></tr></thead>
     <tbody>
@@ -1601,7 +1650,7 @@ const buildHtmlDocument = (data) => {
   </table>
 
   <h3 id="sec-1-5-2">1.5.2. Guidance</h3>
-  <div class="table-caption" id="tab-1-5-2">Table 1.5.2: Guidance Documents</div>
+  <h5 class="table-caption" id="tab-1-5-2">Table 1.5.2: Guidance Documents</h5>
   <table>
     <thead><tr><th style="width: 35%;">Guidance ID / Document</th><th style="width: 65%;">Title / Source</th></tr></thead>
     <tbody>
@@ -1612,7 +1661,7 @@ const buildHtmlDocument = (data) => {
   </table>
 
   <h2 id="sec-1-6">1.6. Terms and Definitions</h2>
-  <div class="table-caption" id="tab-1-6-1">Table 1.6.1: Terms and Definitions</div>
+  <h5 class="table-caption" id="tab-1-6-1">Table 1.6.1: Terms and Definitions</h5>
   <table>
     <thead><tr><th style="width: 30%;">Term</th><th style="width: 70%;">Definition</th></tr></thead>
     <tbody>
@@ -1623,7 +1672,7 @@ const buildHtmlDocument = (data) => {
   </table>
 
   <h2 id="sec-1-7">1.7. Acronyms and Abbreviations</h2>
-  <div class="table-caption" id="tab-1-7-1">Table 1.7.1: Acronyms and Abbreviations</div>
+  <h5 class="table-caption" id="tab-1-7-1">Table 1.7.1: Acronyms and Abbreviations</h5>
   <table>
     <thead><tr><th style="width: 30%;">Acronym</th><th style="width: 70%;">Full Definition</th></tr></thead>
     <tbody>
@@ -1680,7 +1729,7 @@ const buildHtmlDocument = (data) => {
       </tbody>
     </table>
 
-    <div class="table-caption" id="tab-2-1" style="font-size: 8pt; margin-bottom: 4px;">Table 2.1: Requirements Traceability Matrix</div>
+    <h5 class="table-caption" id="tab-2-1" style="font-size: 8pt; margin-bottom: 4px;">Table 2.1: Requirements Traceability Matrix</h5>
     
     <!-- HTG 17-Column Table -->
     <table class="rtm-htg-table">
@@ -1759,6 +1808,12 @@ const buildHtmlDocument = (data) => {
                     const meta = extractFigureMetadataCheerio(fig, block, idx, $, renumberInfo);
                     const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     $(fig).attr('id', `fig-${figSlug}`);
+                    const cap = $(fig).find('figcaption');
+                    if (cap.length > 0) {
+                        cap.html(`<h5 class="figure-caption" id="fig-${figSlug}">${meta.num}: ${meta.title}</h5>`);
+                    } else {
+                        $(fig).append(`<figcaption><h5 class="figure-caption" id="fig-${figSlug}">${meta.num}: ${meta.title}</h5></figcaption>`);
+                    }
                 });
                 let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
@@ -1776,19 +1831,25 @@ const buildHtmlDocument = (data) => {
                     // Also tag preceding .table-caption if present
                     let prev = $(tbl).prev();
                     let step = 0;
+                    let capFound = false;
                     while (prev.length > 0 && step < 4) {
                         if (prev.is('table')) break;
                         if (prev.hasClass('table-caption')) {
-                            prev.attr('id', `tab-${tblSlug}`);
+                            prev.replaceWith(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
+                            capFound = true;
                             break;
                         }
                         const innerCap = prev.find('.table-caption').first();
                         if (innerCap.length > 0) {
-                            innerCap.attr('id', `tab-${tblSlug}`);
+                            innerCap.replaceWith(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
+                            capFound = true;
                             break;
                         }
                         prev = prev.prev();
                         step++;
+                    }
+                    if (!capFound) {
+                        $(tbl).before(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
                     }
                 });
                 return $.html();
@@ -1856,8 +1917,64 @@ const buildHtmlDocument = (data) => {
     return { html, project, marginConfig, fontConfig };
 };
 
+// Extract exact physical page numbers from PDF outline bookmarks generated by Chromium
+function extractPageMapFromPdfBuffer(pdfBuf) {
+    try {
+        const buf = Buffer.isBuffer(pdfBuf) ? pdfBuf : Buffer.from(pdfBuf);
+        const str = buf.toString('latin1');
+
+        // Locate all page objects in order
+        const pageMatches = [...str.matchAll(/(\d+)\s+0\s+obj\s*<<([^>]*?\/Type\s*\/Page\b[^>]*)>>/g)];
+        const objToPage = {};
+        pageMatches.forEach((m, idx) => {
+            objToPage[m[1]] = idx + 1;
+        });
+
+        const outlineRegex = /\/Title\s*\((.*?)\)\s*\/Dest\s*\[\s*(\d+)\s+0\s+R/g;
+        const titleToPage = {};
+        const sectionNumToPage = {};
+        const tableNumToPage = {};
+        const figureNumToPage = {};
+        let m;
+        while ((m = outlineRegex.exec(str)) !== null) {
+            const rawTitle = m[1].replace(/\\([()\\])/g, '$1').trim();
+            const objId = m[2];
+            const pageNum = objToPage[objId];
+            if (pageNum) {
+                titleToPage[rawTitle] = pageNum;
+
+                const tblMatch = rawTitle.match(/^Table\s+([\d.]+)/i);
+                if (tblMatch) {
+                    const tblId = tblMatch[1].replace(/\.$/, '');
+                    tableNumToPage[tblId] = pageNum;
+                    tableNumToPage[`table ${tblId}`.toLowerCase()] = pageNum;
+                }
+
+                const figMatch = rawTitle.match(/^Figure\s+([\d.]+)/i);
+                if (figMatch) {
+                    const figId = figMatch[1].replace(/\.$/, '');
+                    figureNumToPage[figId] = pageNum;
+                    figureNumToPage[`figure ${figId}`.toLowerCase()] = pageNum;
+                }
+
+                const secMatch = rawTitle.match(/^([\d.]+)/);
+                if (secMatch) {
+                    const secId = secMatch[1].replace(/\.$/, '');
+                    if (!sectionNumToPage[secId]) {
+                        sectionNumToPage[secId] = pageNum;
+                    }
+                }
+            }
+        }
+        return { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage, totalPages: pageMatches.length };
+    } catch (e) {
+        console.warn('extractPageMapFromPdfBuffer notice:', e.message);
+        return { titleToPage: {}, sectionNumToPage: {}, tableNumToPage: {}, figureNumToPage: {}, totalPages: 0 };
+    }
+}
+
 // =========================================================================
-// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE MATCHING HTG SPECIFICATION)
+// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE WITH DYNAMIC TWO-PASS MEASUREMENT)
 // =========================================================================
 router.post('/pdf', async (req, res) => {
     try {
@@ -1908,10 +2025,83 @@ router.post('/pdf', async (req, res) => {
                 }
             }).catch(() => {});
 
+            // Pass 1: Render with outline bookmarks to measure physical sheet layout
+            const pass1Pdf = await page.pdf({
+                preferCSSPageSize: true,
+                format: 'A4',
+                outline: true
+            });
+
+            // Extract exact physical page numbers from PDF outline bookmarks
+            const { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage } = extractPageMapFromPdfBuffer(pass1Pdf);
+
+            // Update DOM with 100% exact physical page numbers for TOC, List of Figures, and List of Tables
+            await page.evaluate((secMap, titleMap, tblMap, figMap) => {
+                const clean = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+                const normMap = {};
+                Object.entries(titleMap || {}).forEach(([t, p]) => {
+                    normMap[clean(t)] = p;
+                });
+
+                document.querySelectorAll('.toc-item').forEach(item => {
+                    const titleEl = item.querySelector('.toc-title');
+                    const pageEl = item.querySelector('.toc-page');
+                    if (titleEl && pageEl) {
+                        const text = titleEl.textContent.trim();
+                        const cleaned = clean(text);
+
+                        // 1. Exact title match
+                        if (normMap[cleaned]) {
+                            pageEl.textContent = String(normMap[cleaned]);
+                            return;
+                        }
+
+                        // 2. Table caption match
+                        const tblMatch = text.match(/Table\s+([\d.]+)/i);
+                        if (tblMatch) {
+                            const tblId = tblMatch[1].replace(/\.$/, '');
+                            if (tblMap && tblMap[tblId]) {
+                                pageEl.textContent = String(tblMap[tblId]);
+                                return;
+                            }
+                        }
+
+                        // 3. Figure caption match
+                        const figMatch = text.match(/Figure\s+([\d.]+)/i);
+                        if (figMatch) {
+                            const figId = figMatch[1].replace(/\.$/, '');
+                            if (figMap && figMap[figId]) {
+                                pageEl.textContent = String(figMap[figId]);
+                                return;
+                            }
+                        }
+
+                        // 4. Section number prefix match
+                        const match = text.match(/^([\d.]+)/);
+                        if (match) {
+                            const secId = match[1].replace(/\.$/, '');
+                            if (secMap && secMap[secId]) {
+                                pageEl.textContent = String(secMap[secId]);
+                                return;
+                            }
+                            const foundSec = secMap && Object.keys(secMap).find(k => k === secId || k.startsWith(secId + '.'));
+                            if (foundSec) {
+                                pageEl.textContent = String(secMap[foundSec]);
+                                return;
+                            }
+                        }
+                    }
+                });
+            }, sectionNumToPage, titleToPage, tableNumToPage, figureNumToPage).catch(e => {
+                console.warn('DOM page update warning:', e.message);
+            });
+
+            // Pass 2: Final PDF with exact physical page numbers, clickable bookmarks, and running headers/footers
             const pdfBuffer = await page.pdf({
                 preferCSSPageSize: true,
                 format: 'A4',
                 printBackground: true,
+                outline: true,
                 margin: marginConfig.pdf,
                 displayHeaderFooter: true,
                 headerTemplate: `

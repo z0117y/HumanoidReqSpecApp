@@ -29,7 +29,7 @@ import {
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
-import { buildHtmlDocument } from '../utils/documentHtmlGenerator';
+import { buildHtmlDocument, calculateDocumentPages } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
 const BACKEND_URL = (
@@ -1642,7 +1642,7 @@ export default function ProjectView() {
           let idx = 1;
           while ((match = figureRegex.exec(b.content)) !== null) {
             const capText = match[1].replace(/<[^>]*>/g, '').replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim();
-            figures.push({ num: `Figure ${activeSecNum}.${idx}`, title: capText || 'Diagram', section: b.title });
+            figures.push({ num: `Figure ${activeSecNum}.${idx}`, title: capText || 'Diagram', section: b.title, sectionId: b.id });
             idx++;
           }
         }
@@ -1663,7 +1663,7 @@ export default function ProjectView() {
                 capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
               }
               const customNum = tbl.getAttribute('data-table-num') || `Table ${activeSecNum}.${tableIdx}`;
-              tables.push({ num: customNum, title: capText || 'Specification Table', section: b.title });
+              tables.push({ num: customNum, title: capText || 'Specification Table', section: b.title, sectionId: b.id });
               tableIdx++;
             });
           } catch (e) {
@@ -1678,7 +1678,8 @@ export default function ProjectView() {
             tables.push({ 
               num: standardSkel.tableNum, 
               title: standardSkel.caption || standardSkel.title, 
-              section: b.title 
+              section: b.title,
+              sectionId: b.id
             });
           }
         }
@@ -1688,25 +1689,59 @@ export default function ProjectView() {
     return { extractedFigures: figures, extractedTables: tables };
   }, [projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, exportOptions]);
 
+  // Calculate dynamic physical pages based on actual project content
+  const pageMap = useMemo(() => {
+    try {
+      const baseSectionOrder = [
+        { key: 'BusinessRS', defaultNum: 3, title: 'Business Requirements Specification (BusinessRS)' },
+        { key: 'StakeholderRS', defaultNum: 4, title: 'Stakeholder Requirements Specification (StakeholderRS)' },
+        { key: 'SystemRS', defaultNum: 5, title: 'System Requirements Specification (SystemRS)' },
+        { key: 'SoftwareRS', defaultNum: 6, title: 'Software Requirements Specification (SoftwareRS)' }
+      ];
+
+      let nextChap = 3;
+      const sectionOrder = baseSectionOrder
+        .filter(sec => !!exportOptions[sec.key])
+        .map(sec => ({
+          ...sec,
+          num: exportOptions.renumberConsecutively ? nextChap++ : sec.defaultNum,
+          defaultNum: sec.defaultNum
+        }));
+
+      return calculateDocumentPages(
+        exportOptions,
+        sectionOrder,
+        projectBlocks,
+        complianceList,
+        guidanceList,
+        glossaryList,
+        acronymsList
+      );
+    } catch (e) {
+      console.warn('Page calculation notice:', e);
+      return {};
+    }
+  }, [exportOptions, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList]);
+
   // Hierarchical Table of Contents Items (Dynamic from actual projectBlocks)
   const extractedTocItems = useMemo(() => {
     const items = [];
     if (exportOptions.details) {
-      items.push({ num: '1', title: 'Project Details', page: '1.1', depth: 1 });
-      items.push({ num: '1.1', title: 'Document Identification Details', page: '1.1', depth: 2 });
+      items.push({ num: '1', title: 'Project Details', page: String(pageMap['1'] || 2), depth: 1 });
+      items.push({ num: '1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), depth: 2 });
     }
-    items.push({ num: '1.2', title: 'Table of Contents', page: '1.2', depth: 2 });
-    items.push({ num: '1.3', title: 'List of Figures', page: '1.3', depth: 2 });
-    items.push({ num: '1.4', title: 'List of Tables', page: '1.4', depth: 2 });
+    items.push({ num: '1.2', title: 'Table of Contents', page: String(pageMap['1.2'] || 3), depth: 2 });
+    items.push({ num: '1.3', title: 'List of Figures', page: String(pageMap['1.3'] || 3), depth: 2 });
+    items.push({ num: '1.4', title: 'List of Tables', page: String(pageMap['1.4'] || 3), depth: 2 });
 
     if (exportOptions.glossary) {
-      items.push({ num: '1.5', title: 'References (Compliance & Guidance)', page: '1.5', depth: 2 });
-      items.push({ num: '1.6', title: 'Terms and Definitions', page: '1.6', depth: 2 });
-      items.push({ num: '1.7', title: 'Acronyms and Abbreviations', page: '1.7', depth: 2 });
+      items.push({ num: '1.5', title: 'References (Compliance & Guidance)', page: String(pageMap['1.5'] || 4), depth: 2 });
+      items.push({ num: '1.6', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 5), depth: 2 });
+      items.push({ num: '1.7', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 6), depth: 2 });
     }
 
     if (exportOptions.rtm) {
-      items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: '2.0', depth: 1 });
+      items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 7), depth: 1 });
     }
 
     const baseSectionOrder = [
@@ -1727,7 +1762,8 @@ export default function ProjectView() {
 
     sectionOrder.forEach(sec => {
       const blocks = calculateDisplayNumbers(projectBlocks[sec.key] || []);
-      items.push({ num: String(sec.num), title: sec.title, page: `${sec.num}.0`, depth: 1 });
+      const chapPage = String(pageMap[String(sec.num)] || pageMap[String(sec.defaultNum)] || 10);
+      items.push({ num: String(sec.num), title: sec.title, page: chapPage, depth: 1 });
 
       blocks.forEach(b => {
         if (b.disabled) return;
@@ -1739,7 +1775,8 @@ export default function ProjectView() {
           }
         }
         const depth = displayId.split('.').length;
-        items.push({ num: displayId, title: b.title, page: displayId, depth: Math.min(depth, 4), isTable: false });
+        const pageNum = String(pageMap[b.id] || pageMap[displayId] || chapPage);
+        items.push({ num: displayId, title: b.title, page: pageNum, depth: Math.min(depth, 4), isTable: false });
 
         // Include any custom or predefined standard tables under this section in the Table of Contents
         const blockTables = [];
@@ -1780,7 +1817,7 @@ export default function ProjectView() {
           items.push({
             num: t.num,
             title: t.title,
-            page: displayId,
+            page: pageNum,
             depth: Math.min(depth + 1, 5),
             isTable: true
           });
@@ -1789,7 +1826,7 @@ export default function ProjectView() {
     });
 
     return items;
-  }, [projectBlocks, exportOptions]);
+  }, [projectBlocks, exportOptions, pageMap]);
 
   // Template Conformance & Completeness Audit
   const templateAuditMetrics = useMemo(() => {
@@ -6178,7 +6215,7 @@ export default function ProjectView() {
                 {extractedFigures.length > 0 ? extractedFigures.map((f, i) => (
                   <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
                     <span><strong>{f.num}:</strong> {f.title}</span>
-                    <span className="text-gray-500 font-mono text-[11px]">{f.section || '&bull;'}</span>
+                    <span className="text-gray-500 font-mono text-[11px]">{f.page || (f.sectionId && pageMap[f.sectionId]) || pageMap['1.3'] || '3'}</span>
                   </div>
                 )) : (
                   <div className="text-gray-400 italic">No figures defined in this document.</div>
@@ -6190,7 +6227,7 @@ export default function ProjectView() {
                 {extractedTables.length > 0 ? extractedTables.map((t, i) => (
                   <div key={i} className="flex justify-between border-b border-dotted border-gray-300 py-1">
                     <span><strong>{t.num}:</strong> {t.title}</span>
-                    <span className="text-gray-500 font-mono text-[11px]">{t.section || '&bull;'}</span>
+                    <span className="text-gray-500 font-mono text-[11px]">{t.page || (t.sectionId && pageMap[t.sectionId]) || pageMap['1.4'] || '3'}</span>
                   </div>
                 )) : (
                   <div className="text-gray-400 italic">No tables defined in this document.</div>
@@ -6378,7 +6415,7 @@ export default function ProjectView() {
                     });
 
                     directSyrs.forEach(syr => {
-                      const dummyStr = exportOptions.StakeholderRS ? { reqId: 'Direct', description: 'Direct Trace to BR' } : null;
+                      const dummyStr = { reqId: 'Direct', description: 'Direct Trace to BR' };
                       const linkedHrs = hrs.filter(hr => hr.linkage === syr.reqId);
                       const linkedSrs = srs.filter(sr => sr.linkage === syr.reqId);
                       const maxL = Math.max(linkedHrs.length, linkedSrs.length, 1);
