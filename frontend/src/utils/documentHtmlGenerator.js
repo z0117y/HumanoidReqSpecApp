@@ -401,8 +401,8 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
         totalToc += blocks.filter(b => b && !b.disabled).length;
     });
 
-    // An A4 page comfortably accommodates ~28 TOC entries
-    const tocPages = Math.max(1, Math.ceil(totalToc / 28));
+    // An A4 page comfortably accommodates ~18 TOC entries in rendered layout
+    const tocPages = Math.max(1, Math.ceil(totalToc / 18));
     curPage += tocPages;
 
     // 1.3 List of Figures & 1.4 List of Tables
@@ -426,37 +426,24 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
     });
 
     const totalFigAndTbl = figCount + tblCount;
-    if (totalFigAndTbl <= 24) {
-        curPage += 1; // 1 shared page
-    } else {
-        const figPages = Math.max(1, Math.ceil(Math.max(1, figCount) / 24));
-        pageMap['1.3'] = curPage;
-        curPage += figPages;
-        pageMap['1.4'] = curPage;
-        const tblPages = Math.max(1, Math.ceil(Math.max(1, tblCount) / 24));
-        curPage += tblPages;
-    }
+    // An A4 page accommodates ~22 figure/table list items
+    const figTblPages = Math.max(1, Math.ceil(totalFigAndTbl / 22));
+    curPage += figTblPages;
 
-    // References, Glossary, Acronyms
+    // References, Glossary, Acronyms (compact tables fit together)
     if (options.glossary !== false) {
         pageMap['1.5'] = curPage;
         pageMap['1.5.1'] = curPage;
         pageMap['1.5.2'] = curPage;
         pageMap['tab-1-5-1'] = curPage;
         pageMap['tab-1-5-2'] = curPage;
-        const refRows = (complianceList || []).length + (guidanceList || []).length;
-        const refPages = Math.max(1, Math.ceil(Math.max(1, refRows) / 14));
-        curPage += refPages;
-
         pageMap['1.6'] = curPage;
         pageMap['tab-1-6-1'] = curPage;
-        const termPages = Math.max(1, Math.ceil(Math.max(1, (glossaryList || []).length) / 8));
-        curPage += termPages;
-
         pageMap['1.7'] = curPage;
         pageMap['tab-1-7-1'] = curPage;
-        const acrPages = Math.max(1, Math.ceil(Math.max(1, (acronymsList || []).length) / 16));
-        curPage += acrPages;
+        const refRows = (complianceList || []).length + (guidanceList || []).length + (glossaryList || []).length + (acronymsList || []).length;
+        const refPages = Math.max(1, Math.ceil(Math.max(1, refRows) / 20));
+        curPage += refPages;
     }
 
     // Section 2: Requirements Traceability Matrix (RTM) - Landscape format
@@ -469,10 +456,11 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
     }
 
     // Specification Chapters (BusinessRS, StakeholderRS, SystemRS, SoftwareRS)
-    // Realistic A4 typography: ~3600 characters per page (approx 550-600 words)
-    const CHARS_PER_PAGE = 3600;
-    const TABLE_PAGE_WEIGHT = 900;
-    const FIGURE_PAGE_WEIGHT = 900;
+    // Calibrated typography weights for A4 layout with headings, tables and figures
+    const CHARS_PER_PAGE = 2500;
+    const TABLE_BASE_WEIGHT = 200;
+    const TABLE_ROW_WEIGHT = 60;
+    const FIGURE_PAGE_WEIGHT = 700;
 
     (sectionOrder || []).forEach(sec => {
         if (!options[sec.key]) return;
@@ -502,10 +490,11 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
 
             const cleanContent = (b.content || '').replace(/src="data:image\/[^;]+;base64,[^"]+"/g, '');
             const textLen = cleanContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
-            const hasTable = cleanContent.includes('<table');
-            const hasImg = cleanContent.includes('<img') || cleanContent.includes('<figure');
+            const numTables = (cleanContent.match(/<table/gi) || []).length;
+            const numRows = (cleanContent.match(/<tr/gi) || []).length;
+            const numFigs = (cleanContent.match(/<figure|<img/gi) || []).length;
             
-            const weight = 200 + textLen + (hasTable ? TABLE_PAGE_WEIGHT : 0) + (hasImg ? FIGURE_PAGE_WEIGHT : 0);
+            const weight = 250 + textLen + (numTables * TABLE_BASE_WEIGHT) + (numRows * TABLE_ROW_WEIGHT) + (numFigs * FIGURE_PAGE_WEIGHT);
             accWeight += weight;
 
             if (accWeight >= CHARS_PER_PAGE) {

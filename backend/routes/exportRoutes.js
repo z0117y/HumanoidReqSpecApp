@@ -400,8 +400,8 @@ const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks =
         totalToc += blocks.filter(b => b && !b.disabled).length;
     });
 
-    // An A4 page comfortably accommodates ~28 TOC entries
-    const tocPages = Math.max(1, Math.ceil(totalToc / 28));
+    // An A4 page comfortably accommodates ~18 TOC entries in rendered layout
+    const tocPages = Math.max(1, Math.ceil(totalToc / 18));
     curPage += tocPages;
 
     // 1.3 List of Figures & 1.4 List of Tables
@@ -425,37 +425,24 @@ const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks =
     });
 
     const totalFigAndTbl = figCount + tblCount;
-    if (totalFigAndTbl <= 24) {
-        curPage += 1; // 1 shared page
-    } else {
-        const figPages = Math.max(1, Math.ceil(Math.max(1, figCount) / 24));
-        pageMap['1.3'] = curPage;
-        curPage += figPages;
-        pageMap['1.4'] = curPage;
-        const tblPages = Math.max(1, Math.ceil(Math.max(1, tblCount) / 24));
-        curPage += tblPages;
-    }
+    // An A4 page accommodates ~22 figure/table list items
+    const figTblPages = Math.max(1, Math.ceil(totalFigAndTbl / 22));
+    curPage += figTblPages;
 
-    // References, Glossary, Acronyms
+    // References, Glossary, Acronyms (compact tables fit together)
     if (options.glossary !== false) {
         pageMap['1.5'] = curPage;
         pageMap['1.5.1'] = curPage;
         pageMap['1.5.2'] = curPage;
         pageMap['tab-1-5-1'] = curPage;
         pageMap['tab-1-5-2'] = curPage;
-        const refRows = (complianceList || []).length + (guidanceList || []).length;
-        const refPages = Math.max(1, Math.ceil(refRows / 14));
-        curPage += refPages;
-
         pageMap['1.6'] = curPage;
         pageMap['tab-1-6-1'] = curPage;
-        const termPages = Math.max(1, Math.ceil(Math.max(1, (glossaryList || []).length) / 8));
-        curPage += termPages;
-
         pageMap['1.7'] = curPage;
         pageMap['tab-1-7-1'] = curPage;
-        const acrPages = Math.max(1, Math.ceil(Math.max(1, (acronymsList || []).length) / 16));
-        curPage += acrPages;
+        const refRows = (complianceList || []).length + (guidanceList || []).length + (glossaryList || []).length + (acronymsList || []).length;
+        const refPages = Math.max(1, Math.ceil(Math.max(1, refRows) / 20));
+        curPage += refPages;
     }
 
     // Section 2: Requirements Traceability Matrix (RTM) - Landscape format
@@ -468,10 +455,11 @@ const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks =
     }
 
     // Specification Chapters (BusinessRS, StakeholderRS, SystemRS, SoftwareRS)
-    // Realistic A4 typography: ~3600 characters per page (approx 550-600 words)
-    const CHARS_PER_PAGE = 3600;
-    const TABLE_PAGE_WEIGHT = 900;
-    const FIGURE_PAGE_WEIGHT = 900;
+    // Calibrated typography weights for A4 layout with headings, tables and figures
+    const CHARS_PER_PAGE = 2500;
+    const TABLE_BASE_WEIGHT = 200;
+    const TABLE_ROW_WEIGHT = 60;
+    const FIGURE_PAGE_WEIGHT = 700;
 
     (sectionOrder || []).forEach(sec => {
         if (!options[sec.key]) return;
@@ -501,10 +489,11 @@ const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks =
 
             const cleanContent = (b.content || '').replace(/src="data:image\/[^;]+;base64,[^"]+"/g, '');
             const textLen = cleanContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
-            const hasTable = cleanContent.includes('<table');
-            const hasImg = cleanContent.includes('<img') || cleanContent.includes('<figure');
+            const numTables = (cleanContent.match(/<table/gi) || []).length;
+            const numRows = (cleanContent.match(/<tr/gi) || []).length;
+            const numFigs = (cleanContent.match(/<figure|<img/gi) || []).length;
             
-            const weight = 200 + textLen + (hasTable ? TABLE_PAGE_WEIGHT : 0) + (hasImg ? FIGURE_PAGE_WEIGHT : 0);
+            const weight = 250 + textLen + (numTables * TABLE_BASE_WEIGHT) + (numRows * TABLE_ROW_WEIGHT) + (numFigs * FIGURE_PAGE_WEIGHT);
             accWeight += weight;
 
             if (accWeight >= CHARS_PER_PAGE) {
@@ -1984,8 +1973,8 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
         const buf = Buffer.isBuffer(pdfBuf) ? pdfBuf : Buffer.from(pdfBuf);
         const str = buf.toString('latin1');
 
-        // Locate all page objects in order
-        const pageMatches = [...str.matchAll(/(\d+)\s+0\s+obj\s*<<([^>]*?\/Type\s*\/Page\b[^>]*)>>/g)];
+        // Locate all page objects in order using multiline regex
+        const pageMatches = [...str.matchAll(/(\d+)\s+0\s+obj[\s\S]*?\/Type\s*\/Page\b/g)];
         const objToPage = {};
         pageMatches.forEach((m, idx) => {
             objToPage[m[1]] = idx + 1;
@@ -2002,7 +1991,7 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
             const objId = m[2];
             const pageNum = objToPage[objId];
             if (pageNum) {
-                titleToPage[rawTitle] = pageNum;
+                titleToPage[rawTitle.toLowerCase()] = pageNum;
 
                 const tblMatch = rawTitle.match(/^Table\s+([\d.]+)/i);
                 if (tblMatch) {
@@ -2087,7 +2076,75 @@ router.post('/pdf', async (req, res) => {
                 }
             }).catch(() => {});
 
-            // High-speed single-pass PDF generation with exact client-assisted page numbers, bookmarks, and running headers/footers
+            // PASS 1: Fast outline render to extract exact physical page numbers
+            const pass1Buffer = await page.pdf({
+                preferCSSPageSize: true,
+                format: 'A4',
+                outline: true
+            });
+
+            const { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage } = extractPageMapFromPdfBuffer(pass1Buffer);
+
+            // In-place DOM update with exact physical page numbers for TOC, List of Figures, and List of Tables
+            await page.evaluate(({ exactTitleMap, exactSecMap, exactTableMap, exactFigMap }) => {
+                const clean = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+                const cleanMap = {};
+                Object.entries(exactTitleMap || {}).forEach(([k, v]) => {
+                    cleanMap[clean(k)] = v;
+                });
+
+                document.querySelectorAll('.toc-item').forEach(item => {
+                    const titleEl = item.querySelector('.toc-title');
+                    const pageEl = item.querySelector('.toc-page');
+                    if (titleEl && pageEl) {
+                        const raw = titleEl.textContent.trim();
+                        const cln = clean(raw);
+                        if (cleanMap[cln]) {
+                            pageEl.textContent = String(cleanMap[cln]);
+                            return;
+                        }
+                        const secMatch = raw.match(/^([\d.]+)/);
+                        if (secMatch) {
+                            const secId = secMatch[1].replace(/\.$/, '');
+                            if (exactSecMap && exactSecMap[secId]) {
+                                pageEl.textContent = String(exactSecMap[secId]);
+                                return;
+                            }
+                        }
+                        const tblMatch = raw.match(/Table\s+([\d.]+)/i);
+                        if (tblMatch && exactTableMap && exactTableMap[tblMatch[1]]) {
+                            pageEl.textContent = String(exactTableMap[tblMatch[1]]);
+                            return;
+                        }
+                        const figMatch = raw.match(/Figure\s+([\d.]+)/i);
+                        if (figMatch && exactFigMap && exactFigMap[figMatch[1]]) {
+                            pageEl.textContent = String(exactFigMap[figMatch[1]]);
+                            return;
+                        }
+                    }
+                });
+
+                // Update List of Figures & Tables entries
+                document.querySelectorAll('.fig-tab-list-item, .lot-item, .lof-item').forEach(item => {
+                    const titleEl = item.querySelector('.caption, .title') || item;
+                    const pageEl = item.querySelector('.page-num, .toc-page');
+                    if (titleEl && pageEl) {
+                        const raw = titleEl.textContent.trim();
+                        const tblMatch = raw.match(/Table\s+([\d.]+)/i);
+                        if (tblMatch && exactTableMap && exactTableMap[tblMatch[1]]) {
+                            pageEl.textContent = String(exactTableMap[tblMatch[1]]);
+                            return;
+                        }
+                        const figMatch = raw.match(/Figure\s+([\d.]+)/i);
+                        if (figMatch && exactFigMap && exactFigMap[figMatch[1]]) {
+                            pageEl.textContent = String(exactFigMap[figMatch[1]]);
+                            return;
+                        }
+                    }
+                });
+            }, { exactTitleMap: titleToPage, exactSecMap: sectionNumToPage, exactTableMap: tableNumToPage, exactFigMap: figureNumToPage });
+
+            // PASS 2: Final high-fidelity PDF with exact page numbers and running headers/footers
             const pdfBuffer = await page.pdf({
                 preferCSSPageSize: true,
                 format: 'A4',
