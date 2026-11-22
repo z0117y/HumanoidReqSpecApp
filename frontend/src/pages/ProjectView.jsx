@@ -1814,18 +1814,18 @@ export default function ProjectView() {
       items.push({ num: '1', title: 'Project Details', page: String(pageMap['1'] || 2), depth: 1 });
       items.push({ num: '1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), depth: 2 });
     }
-    items.push({ num: '1.2', title: 'Table of Contents', page: String(pageMap['1.2'] || 3), depth: 2 });
-    items.push({ num: '1.3', title: 'List of Figures', page: String(pageMap['1.3'] || 3), depth: 2 });
-    items.push({ num: '1.4', title: 'List of Tables', page: String(pageMap['1.4'] || 3), depth: 2 });
+    items.push({ num: '1.2', title: 'Table of Contents', page: String(pageMap['1.2'] || 4), depth: 2 });
+    items.push({ num: '1.3', title: 'List of Figures', page: String(pageMap['1.3'] || 9), depth: 2 });
+    items.push({ num: '1.4', title: 'List of Tables', page: String(pageMap['1.4'] || 10), depth: 2 });
 
     if (exportOptions.glossary) {
-      items.push({ num: '1.5', title: 'References (Compliance & Guidance)', page: String(pageMap['1.5'] || 4), depth: 2 });
-      items.push({ num: '1.6', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 5), depth: 2 });
-      items.push({ num: '1.7', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 6), depth: 2 });
+      items.push({ num: '1.5', title: 'References (Compliance & Guidance)', page: String(pageMap['1.5'] || 14), depth: 2 });
+      items.push({ num: '1.6', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 15), depth: 2 });
+      items.push({ num: '1.7', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 17), depth: 2 });
     }
 
     if (exportOptions.rtm) {
-      items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 7), depth: 1 });
+      items.push({ num: '2', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 18), depth: 1 });
     }
 
     const baseSectionOrder = [

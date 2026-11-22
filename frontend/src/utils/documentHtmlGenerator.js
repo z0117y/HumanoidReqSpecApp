@@ -369,14 +369,26 @@ const CHAPTER_PAGE_LENGTHS = {
     'SoftwareRS': 11
 };
 
-// Dynamic physical layout page calculator based on real block presence and content density
+// Dynamic physical layout page calculator calibrated to standard A4 typography
 export const calculateDocumentPages = (options = {}, sectionOrder = [], projectBlocks = {}, complianceList = [], guidanceList = [], glossaryList = [], acronymsList = [], rtmData = []) => {
     const pageMap = {};
     pageMap['cover'] = 1;
+
+    // 1. Project Details
+    // Table 1.1 (Document Details with approvers, signatures, chops) takes Page 2
     pageMap['1'] = 2;
     pageMap['1.1'] = 2;
+    pageMap['tab-1-1'] = 2;
 
-    // Estimate number of TOC items to calculate TOC page span
+    // Table 1.2 (Document Revision History) starts cleanly on Page 3
+    pageMap['tab-1-2'] = 3;
+    pageMap['revision-history'] = 3;
+
+    // 1.2 Table of Contents starts cleanly on Page 4
+    let curPage = 4;
+    pageMap['1.2'] = curPage;
+
+    // Count TOC items accurately
     let totalToc = 10;
     (sectionOrder || []).forEach(sec => {
         if (!options[sec.key]) return;
@@ -389,41 +401,79 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
         totalToc += blocks.filter(b => b && !b.disabled).length;
     });
 
-    // An A4 page comfortably accommodates ~24 TOC entries
-    const tocPages = Math.max(1, Math.ceil(totalToc / 24));
-    pageMap['1.2'] = 3;
-    pageMap['1.3'] = 3 + Math.min(tocPages - 1, Math.floor(totalToc * 0.4 / 24));
-    pageMap['1.4'] = 3 + Math.min(tocPages - 1, Math.floor(totalToc * 0.6 / 24));
+    // An A4 page comfortably accommodates ~28 TOC entries
+    const tocPages = Math.max(1, Math.ceil(totalToc / 28));
+    curPage += tocPages;
 
-    let curPage = 3 + tocPages;
+    // 1.3 List of Figures & 1.4 List of Tables
+    pageMap['1.3'] = curPage;
+    pageMap['1.4'] = curPage;
+
+    let figCount = 0;
+    let tblCount = 5; // Base setup tables (1.1, 1.2, 1.5.1, 1.5.2, 1.6.1, 1.7.1)
+    (sectionOrder || []).forEach(sec => {
+        if (!options[sec.key]) return;
+        const blocks = projectBlocks[sec.key] || 
+                       (sec.key === 'BusinessRS' ? projectBlocks['Business Requirements'] :
+                        sec.key === 'StakeholderRS' ? projectBlocks['Stakeholder Requirements'] :
+                        sec.key === 'SystemRS' ? projectBlocks['System Requirements'] :
+                        sec.key === 'SoftwareRS' ? projectBlocks['Software Requirements'] : null) || [];
+        blocks.forEach(b => {
+            const c = b.content || '';
+            if (c.includes('<figure') || c.includes('<img')) figCount++;
+            if (c.includes('<table')) tblCount++;
+        });
+    });
+
+    const totalFigAndTbl = figCount + tblCount;
+    if (totalFigAndTbl <= 24) {
+        curPage += 1; // 1 shared page
+    } else {
+        const figPages = Math.max(1, Math.ceil(Math.max(1, figCount) / 24));
+        pageMap['1.3'] = curPage;
+        curPage += figPages;
+        pageMap['1.4'] = curPage;
+        const tblPages = Math.max(1, Math.ceil(Math.max(1, tblCount) / 24));
+        curPage += tblPages;
+    }
 
     // References, Glossary, Acronyms
     if (options.glossary !== false) {
         pageMap['1.5'] = curPage;
         pageMap['1.5.1'] = curPage;
         pageMap['1.5.2'] = curPage;
+        pageMap['tab-1-5-1'] = curPage;
+        pageMap['tab-1-5-2'] = curPage;
         const refRows = (complianceList || []).length + (guidanceList || []).length;
-        const refPages = Math.max(1, Math.ceil(refRows / 14));
+        const refPages = Math.max(1, Math.ceil(Math.max(1, refRows) / 14));
         curPage += refPages;
 
         pageMap['1.6'] = curPage;
-        const termPages = Math.max(1, Math.ceil((glossaryList || []).length / 12));
+        pageMap['tab-1-6-1'] = curPage;
+        const termPages = Math.max(1, Math.ceil(Math.max(1, (glossaryList || []).length) / 8));
         curPage += termPages;
 
         pageMap['1.7'] = curPage;
-        const acrPages = Math.max(1, Math.ceil((acronymsList || []).length / 16));
+        pageMap['tab-1-7-1'] = curPage;
+        const acrPages = Math.max(1, Math.ceil(Math.max(1, (acronymsList || []).length) / 16));
         curPage += acrPages;
     }
 
     // Section 2: Requirements Traceability Matrix (RTM) - Landscape format
     if (options.rtm !== false) {
         pageMap['2'] = curPage;
+        pageMap['tab-2-1'] = curPage;
         const rtmRows = (rtmData || []).length;
-        const rtmPages = Math.max(1, Math.ceil(Math.max(1, rtmRows) / 18));
+        const rtmPages = Math.max(1, Math.ceil(Math.max(1, rtmRows) / 10));
         curPage += rtmPages;
     }
 
     // Specification Chapters (BusinessRS, StakeholderRS, SystemRS, SoftwareRS)
+    // Realistic A4 typography: ~3600 characters per page (approx 550-600 words)
+    const CHARS_PER_PAGE = 3600;
+    const TABLE_PAGE_WEIGHT = 900;
+    const FIGURE_PAGE_WEIGHT = 900;
+
     (sectionOrder || []).forEach(sec => {
         if (!options[sec.key]) return;
 
@@ -454,13 +504,14 @@ export const calculateDocumentPages = (options = {}, sectionOrder = [], projectB
             const textLen = cleanContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
             const hasTable = cleanContent.includes('<table');
             const hasImg = cleanContent.includes('<img') || cleanContent.includes('<figure');
-            const weight = textLen + (hasTable ? 650 : 0) + (hasImg ? 650 : 0);
+            
+            const weight = 200 + textLen + (hasTable ? TABLE_PAGE_WEIGHT : 0) + (hasImg ? FIGURE_PAGE_WEIGHT : 0);
             accWeight += weight;
 
-            if (accWeight >= 1600) {
-                const add = Math.floor(accWeight / 1600);
+            if (accWeight >= CHARS_PER_PAGE) {
+                const add = Math.floor(accWeight / CHARS_PER_PAGE);
                 chapCurPage += add;
-                accWeight = accWeight % 1600;
+                accWeight = accWeight % CHARS_PER_PAGE;
             }
         });
 
@@ -812,7 +863,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     // Standard Tables
     if (exportOptions.details) {
         tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), anchorId: 'tab-1-1', bookmark: 'bm_tab_1_1' });
-        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: String(pageMap['1.2'] || 2), anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
+        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: String(pageMap['tab-1-2'] || pageMap['1.1'] || 3), anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
     }
     if (exportOptions.glossary) {
         if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: String(pageMap['1.5.1'] || 5), anchorId: 'tab-1-5-1', bookmark: 'bm_tab_1_5_1' });
@@ -1378,6 +1429,7 @@ export const buildHtmlDocument = (data) => {
     </tbody>
   </table>
 
+  <div class="page-break"></div>
   <h2>Revision History</h2>
   <h5 class="table-caption" id="tab-1-2">Table 1.2: Document Revision History</h5>
   <table>
@@ -1425,6 +1477,7 @@ export const buildHtmlDocument = (data) => {
     `).join('')}
   </div>
 
+  <div class="page-break"></div>
   <h2 id="sec-1-3">1.3. List of Figures</h2>
   <div style="margin-bottom: 28px;">
     ${figures.length > 0 ? figures.map(f => `
