@@ -1681,6 +1681,7 @@ const buildHtmlDocument = (data) => {
         const tocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData);
 
         html += `
+<!-- FRONT_LISTS_START -->
   <div class="page-break"></div>
   <h2 id="sec-1-2">1.2. Table of Contents</h2>
   <div style="margin-bottom: 28px;">
@@ -1723,6 +1724,7 @@ const buildHtmlDocument = (data) => {
       </div>
     `).join('') : '<p style="color: #64748b; font-style: italic;">No tables defined.</p>'}
   </div>
+<!-- FRONT_LISTS_END -->
 `;
 
         // 1.5 - 1.7 References, Glossary, Acronyms
@@ -2065,7 +2067,14 @@ function buildLightHtmlForPass1(html) {
 // Inject exact physical page numbers from Pass 1 PDF named destinations & bookmarks directly into the HTML TOC/LOF/LOT
 function injectExactPagesIntoHtml(html, { anchorToPage, titleToPage, titleToPages, sectionNumToPage, tableNumToPage, figureNumToPage }) {
     try {
-        const $ = cheerio.load(html);
+        const startMarker = '<!-- FRONT_LISTS_START -->';
+        const endMarker = '<!-- FRONT_LISTS_END -->';
+        const startIdx = html.indexOf(startMarker);
+        const endIdx = html.indexOf(endMarker);
+        const hasSlice = startIdx !== -1 && endIdx !== -1 && endIdx > startIdx;
+        const targetHtml = hasSlice ? html.slice(startIdx, endIdx + endMarker.length) : html;
+
+        const $ = cheerio.load(targetHtml, null, false);
         const clean = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const cleanPagesMap = {};
         if (titleToPages && Object.keys(titleToPages).length > 0) {
@@ -2135,7 +2144,10 @@ function injectExactPagesIntoHtml(html, { anchorToPage, titleToPage, titleToPage
             }
         });
 
-        return $.html();
+        const updatedSlice = $.html();
+        return hasSlice
+            ? html.slice(0, startIdx) + updatedSlice + html.slice(endIdx + endMarker.length)
+            : updatedSlice;
     } catch (e) {
         console.warn('injectExactPagesIntoHtml notice:', e.message);
         return html;
@@ -2219,7 +2231,8 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
 router.post('/pdf', async (req, res) => {
     try {
         if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
-        const { html, project, marginConfig, fontConfig } = buildHtmlDocument(req.body);
+        let { html, project, marginConfig, fontConfig } = buildHtmlDocument(req.body);
+        req.body = null;
 
         const headerTemplate = `
                   <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
@@ -2234,28 +2247,43 @@ router.post('/pdf', async (req, res) => {
                   </div>
                 `;
 
-        // Render and print PDF using shared warm browser
-        let browser;
+        const isolateBrowsers = process.platform === 'linux';
+        const acquireBrowser = async () => {
+            try {
+                return await getSharedBrowser();
+            } catch (browserErr) {
+                console.warn('Warm browser unavailable, launching fallback instance:', browserErr.message);
+                const execPath = getExecutablePath();
+                return await puppeteer.launch({
+                    headless: 'new',
+                    executablePath: execPath,
+                    args: [
+                        '--no-sandbox',
+                        '--disable-setuid-sandbox',
+                        '--disable-dev-shm-usage',
+                        '--disable-gpu',
+                        '--no-first-run',
+                        '--no-zygote',
+                        ...(process.platform === 'linux' ? ['--single-process'] : [])
+                    ]
+                });
+            }
+        };
+        const closeActiveBrowser = async (b) => {
+            if (!b) return;
+            try { await b.close(); } catch (e) {}
+            if (b === sharedBrowser) {
+                sharedBrowser = null;
+                browserLaunchPromise = null;
+                if (browserIdleTimer) {
+                    clearTimeout(browserIdleTimer);
+                    browserIdleTimer = null;
+                }
+            }
+        };
+
+        let browser = await acquireBrowser();
         let page = null;
-        try {
-            browser = await getSharedBrowser();
-        } catch (browserErr) {
-            console.warn('Warm browser unavailable, launching fallback instance:', browserErr.message);
-            const execPath = getExecutablePath();
-            browser = await puppeteer.launch({
-                headless: 'new',
-                executablePath: execPath,
-                args: [
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage',
-                    '--disable-gpu',
-                    '--no-first-run',
-                    '--no-zygote',
-                    ...(process.platform === 'linux' ? ['--single-process'] : [])
-                ]
-            });
-        }
 
         try {
             if (process.env.NODE_ENV !== 'production') {
@@ -2289,6 +2317,10 @@ router.post('/pdf', async (req, res) => {
                     }
                 } finally {
                     await page1.close().catch(() => {});
+                    if (isolateBrowsers) {
+                        await closeActiveBrowser(browser);
+                        browser = null;
+                    }
                     if (global.gc) {
                         try { global.gc(); } catch (e) {}
                     }
@@ -2297,9 +2329,19 @@ router.post('/pdf', async (req, res) => {
                 console.warn('Pass 1 measurement fallback to calibrated map:', p1Err.message);
             }
 
+            // Free raw pre-injection HTML before Pass 2 to minimize Node RSS alongside Chromium
+            if (finalHtml !== html) html = null;
+
+            // On memory-constrained Linux containers, launch a clean browser for Pass 2 so Pass 1 Skia caches are returned to OS
+            if (!browser || !browser.isConnected()) {
+                browser = await acquireBrowser();
+            }
+
             // PASS 2: Fresh page renders final high-fidelity PDF once with full images and exact TOC numbers
             page = await browser.newPage();
-            await page.setContent(finalHtml, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            await page.setContent(finalHtml, { waitUntil: 'domcontentloaded', timeout: 45000 });
+            finalHtml = null;
+            html = null;
             await page.evaluate(async () => {
                 const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
                 if (pendingImgs.length > 0) {
@@ -2332,7 +2374,11 @@ router.post('/pdf', async (req, res) => {
             if (page) {
                 await page.close().catch(() => {});
             }
-            resetBrowserIdleTimer();
+            if (isolateBrowsers && browser) {
+                await closeActiveBrowser(browser);
+            } else {
+                resetBrowserIdleTimer();
+            }
             if (global.gc) {
                 try { global.gc(); } catch (e) {}
             }
