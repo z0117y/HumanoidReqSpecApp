@@ -2057,4 +2057,212 @@ export const buildStandaloneRtmHtml = ({ project = {}, projectBlocks = {}, docMe
 </html>`;
 };
 
+/** Return A4 portrait/landscape printable area dimensions in millimetres for a margin preset. */
+export const getPrintViewportDimensionsMm = (marginPreset) => {
+    switch ((marginPreset || '').toLowerCase()) {
+        case 'narrow':
+            return { portWmm: 184.6, portHmm: 271.6, landHmm: 190 };
+        case 'moderate':
+            return { portWmm: 171.9, portHmm: 246.2, landHmm: 190 };
+        case 'wide':
+            return { portWmm: 108.4, portHmm: 246.2, landHmm: 190 };
+        case 'normal':
+        default:
+            return { portWmm: 159.2, portHmm: 246.2, landHmm: 190 };
+    }
+};
+
+/**
+ * Measure laid-out DOM geometry at exact A4 print width, lock deterministic page breaks,
+ * and inject the matching physical page numbers into every TOC, LOF, and LOT entry.
+ */
+export const paginatePrintDocument = (doc, marginPreset = 'normal') => {
+    if (!doc || !doc.body) return { totalPages: 1, anchors: {} };
+    const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (!win) return { totalPages: 1, anchors: {} };
+
+    const { portHmm, landHmm } = getPrintViewportDimensionsMm(marginPreset);
+    const MM_TO_PX = 96 / 25.4;
+    const SAFE_PORT_H = portHmm * MM_TO_PX * 0.96;
+    const SAFE_LAND_H = landHmm * MM_TO_PX * 0.96;
+    const anchors = {};
+    let curPage = 1;
+    let cursorY = 0;
+    let prevMb = 0;
+
+    const recordIdsInside = (el, p) => {
+        if (el.id && !anchors[el.id]) anchors[el.id] = p;
+        el.querySelectorAll?.('[id]').forEach((c) => {
+            if (!anchors[c.id]) anchors[c.id] = p;
+        });
+    };
+
+    const forceBreakBefore = (el) => {
+        el.style.breakBefore = 'page';
+        el.style.pageBreakBefore = 'always';
+    };
+
+    const getFirstLeafHeight = (el) => {
+        if (!el) return 0;
+        if (el.classList?.contains('block-content')) {
+            return el.firstElementChild ? getFirstLeafHeight(el.firstElementChild) : 0;
+        }
+        if (el.tagName === 'TABLE') {
+            const thead = el.querySelector('thead')?.getBoundingClientRect().height || 0;
+            const firstTr = el.querySelector('tbody tr, tr')?.getBoundingClientRect().height || 0;
+            return Math.min(el.getBoundingClientRect().height, thead + firstTr);
+        }
+        return Math.min(el.getBoundingClientRect().height, 160);
+    };
+
+    const advanceTallBlock = (height) => {
+        if (height <= SAFE_PORT_H) {
+            cursorY += height;
+            return;
+        }
+        const total = cursorY + height;
+        const extra = Math.floor(total / SAFE_PORT_H);
+        curPage += extra;
+        cursorY = total % SAFE_PORT_H;
+        prevMb = 0;
+    };
+
+    const walk = (nodes) => {
+        for (let i = 0; i < nodes.length; i++) {
+            const el = nodes[i];
+            if (!el || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+            const cls = typeof el.className === 'string' ? el.className : '';
+
+            if (cls.includes('cover-container')) {
+                recordIdsInside(el, 1);
+                curPage = 1;
+                cursorY = SAFE_PORT_H;
+                prevMb = 0;
+                continue;
+            }
+            if (cls.includes('page-break')) {
+                if (cursorY > 0) {
+                    curPage++;
+                    cursorY = 0;
+                    prevMb = 0;
+                }
+                continue;
+            }
+            if (cls.includes('rtm-landscape-page')) {
+                if (cursorY > 0) {
+                    curPage++;
+                    cursorY = 0;
+                    prevMb = 0;
+                }
+                recordIdsInside(el, curPage);
+                const h = el.getBoundingClientRect().height;
+                curPage += Math.max(1, Math.ceil(h / SAFE_LAND_H));
+                cursorY = 0;
+                prevMb = 0;
+                continue;
+            }
+
+            const isContainer = cls.includes('block-content') ||
+                (el.tagName === 'DIV' && (el.querySelector('.toc-item') || el.querySelector('table, figure, h1, h2, h3, h4, h5')));
+            if (isContainer) {
+                walk([...el.children]);
+                continue;
+            }
+
+            if ((el.tagName === 'UL' || el.tagName === 'OL') && el.getBoundingClientRect().height > SAFE_PORT_H) {
+                el.style.pageBreakInside = 'auto';
+                el.style.breakInside = 'auto';
+                walk([...el.children]);
+                continue;
+            }
+
+            if (el.tagName === 'TABLE') {
+                const r = el.getBoundingClientRect();
+                const cs = win.getComputedStyle(el);
+                const mt = parseFloat(cs.marginTop) || 0;
+                const mb = parseFloat(cs.marginBottom) || 0;
+                const gap = cursorY === 0 ? 0 : Math.max(prevMb, mt);
+
+                if (r.height <= SAFE_PORT_H) {
+                    if (cursorY > 0 && cursorY + gap + r.height > SAFE_PORT_H) {
+                        forceBreakBefore(el);
+                        curPage++;
+                        cursorY = 0;
+                        prevMb = 0;
+                    }
+                    const g = cursorY === 0 ? 0 : Math.max(prevMb, mt);
+                    recordIdsInside(el, curPage);
+                    cursorY += g + r.height;
+                    prevMb = mb;
+                } else {
+                    el.style.pageBreakInside = 'auto';
+                    el.style.breakInside = 'auto';
+                    if (cursorY > 0 && gap > 0) cursorY += gap;
+                    const theadH = el.querySelector('thead')?.getBoundingClientRect().height || 0;
+                    const firstRowH = el.querySelector('tbody tr, tr')?.getBoundingClientRect().height || 40;
+                    if (cursorY > 0 && cursorY + theadH + firstRowH > SAFE_PORT_H) {
+                        forceBreakBefore(el);
+                        curPage++;
+                        cursorY = 0;
+                    }
+                    recordIdsInside(el, curPage);
+                    if (theadH > 0) cursorY += theadH;
+                    const rows = [...el.querySelectorAll('tbody > tr, :scope > tr')];
+                    for (const tr of rows) {
+                        if (tr.closest('thead')) continue;
+                        const rh = tr.getBoundingClientRect().height;
+                        if (cursorY > 0 && cursorY + rh > SAFE_PORT_H) {
+                            forceBreakBefore(tr);
+                            curPage++;
+                            cursorY = theadH;
+                        }
+                        advanceTallBlock(rh);
+                    }
+                    prevMb = mb;
+                }
+                continue;
+            }
+
+            const r = el.getBoundingClientRect();
+            const cs = win.getComputedStyle(el);
+            const mt = parseFloat(cs.marginTop) || 0;
+            const mb = parseFloat(cs.marginBottom) || 0;
+            if (r.height === 0) {
+                recordIdsInside(el, curPage);
+                continue;
+            }
+            const isHeadingOrCaption = /^H[1-6]$/.test(el.tagName) || cls.includes('table-caption') || cls.includes('figure-caption');
+            const lookahead = isHeadingOrCaption ? getFirstLeafHeight(nodes[i + 1]) : 0;
+            const gap = cursorY === 0 ? 0 : Math.max(prevMb, mt);
+
+            if (cursorY > 0 && cursorY + gap + r.height + lookahead > SAFE_PORT_H) {
+                forceBreakBefore(el);
+                curPage++;
+                cursorY = 0;
+                prevMb = 0;
+            }
+            const g = cursorY === 0 ? 0 : Math.max(prevMb, mt);
+            recordIdsInside(el, curPage);
+            advanceTallBlock(g + r.height);
+            prevMb = mb;
+        }
+    };
+
+    walk([...doc.body.children]);
+
+    doc.querySelectorAll('.toc-item').forEach((item) => {
+        const link = item.querySelector('a.toc-link');
+        const pageEl = item.querySelector('.toc-page');
+        if (link && pageEl) {
+            const href = link.getAttribute('href') || '';
+            const id = href.startsWith('#') ? href.slice(1) : '';
+            if (id && anchors[id]) {
+                pageEl.textContent = String(anchors[id]);
+            }
+        }
+    });
+
+    return { totalPages: curPage, anchors };
+};
+
 export default buildHtmlDocument;

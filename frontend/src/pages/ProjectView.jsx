@@ -29,7 +29,7 @@ import {
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
-import { buildHtmlDocument, calculateDocumentPages } from '../utils/documentHtmlGenerator';
+import { buildHtmlDocument, calculateDocumentPages, getPrintViewportDimensionsMm, paginatePrintDocument } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
 const BACKEND_URL = (
@@ -1408,13 +1408,15 @@ export default function ProjectView() {
         html = await response.text();
       }
 
+      const dims = getPrintViewportDimensionsMm(payload?.marginPreset);
       const printIframe = document.createElement('iframe');
       printIframe.style.position = 'fixed';
-      printIframe.style.right = '0';
-      printIframe.style.bottom = '0';
-      printIframe.style.width = '0';
-      printIframe.style.height = '0';
+      printIframe.style.left = '-10000px';
+      printIframe.style.top = '0';
+      printIframe.style.width = `${dims.portWmm}mm`;
+      printIframe.style.height = `${dims.portHmm}mm`;
       printIframe.style.border = '0';
+      printIframe.style.visibility = 'hidden';
       document.body.appendChild(printIframe);
 
       const iframeDoc = printIframe.contentWindow.document;
@@ -1422,14 +1424,28 @@ export default function ProjectView() {
       iframeDoc.write(html);
       iframeDoc.close();
 
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
+          const pendingImgs = Array.from(iframeDoc.images || []).filter(img => !img.complete);
+          if (pendingImgs.length > 0) {
+            await Promise.all(pendingImgs.map(img => new Promise(res => {
+              img.onload = res;
+              img.onerror = res;
+              setTimeout(res, 1500);
+            })));
+          }
+          if (iframeDoc.fonts && iframeDoc.fonts.status !== 'loaded') {
+            await iframeDoc.fonts.ready.catch(() => {});
+          }
+          paginatePrintDocument(iframeDoc, payload?.marginPreset);
+
           printIframe.contentWindow.focus();
           printIframe.contentWindow.print();
         } catch (e) {
+          const finalHtml = iframeDoc?.documentElement?.outerHTML || html;
           const printWindow = window.open('', '_blank');
           if (printWindow) {
-            printWindow.document.write(html);
+            printWindow.document.write(finalHtml);
             printWindow.document.close();
             printWindow.focus();
             printWindow.print();
@@ -1438,7 +1454,7 @@ export default function ProjectView() {
           setExportModal({ isOpen: false, type: null, title: '', controller: null });
           setTimeout(() => printIframe.remove(), 60000);
         }
-      }, 500);
+      }, 300);
     } catch (err) {
       console.error('Print preview error:', err);
       alert('Unable to generate print preview: ' + err.message);

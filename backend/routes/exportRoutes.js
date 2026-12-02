@@ -2747,11 +2747,13 @@ router.post('/docx', async (req, res) => {
             docxChopH = 60;
         }
 
-        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, TableOfContents, Header, Footer, PageNumber, PageReference } = docx;
+        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, Tab, TabStopType, LeaderType, Header, Footer, PageNumber, PageReference } = docx;
 
-        // Generate unique incremental bookmark IDs so Word correctly indexes every bookmark for internal navigation
+        // Generate unique incremental bookmark IDs and record every emitted bookmark for safe PAGEREF resolution
         let docxBookmarkIdCounter = 1;
+        const emittedDocxBookmarks = new Set();
         const createBookmark = (id, children) => {
+            emittedDocxBookmarks.add(id);
             const b = new Bookmark({ id, children });
             const numericId = docxBookmarkIdCounter++;
             b.start = new BookmarkStart(id, numericId);
@@ -3011,21 +3013,7 @@ router.post('/docx', async (req, res) => {
         );
 
         const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData, req.body?.clientPageMap);
-
-        // Omit href from cachedEntries so Word's TOC refresh does not delete body bm_* bookmarks used by PAGEREF
-        const tocCachedEntries = docxTocItems.map(item => ({
-            title: item.title,
-            page: item.page,
-            level: Math.min(Math.max(item.depth || 1, 1), 5)
-        }));
-
-        const docxToc = new TableOfContents("Table of Contents", {
-            hyperlink: true,
-            headingStyleRange: "1-5",
-            cachedEntries: tocCachedEntries
-        });
-
-        prelimChildren.push(docxToc);
+        const tocInsertIndex = prelimChildren.length;
 
         // 1.3 List of Figures (Starts on fresh page after Table of Contents)
         prelimChildren.push(
@@ -3486,6 +3474,40 @@ router.post('/docx', async (req, res) => {
 
             bodyChildren.push(new Paragraph({ children: [new PageBreak()] }));
         });
+
+        // Build live PAGEREF-based Table of Contents so Word automatically displays exact Word page numbers on open
+        const tocRightTabTwips = Math.max(4000, 11906 - marginConfig.dxa.left - marginConfig.dxa.right);
+        const docxTocParagraphs = docxTocItems
+            .filter(item => item.bookmark && emittedDocxBookmarks.has(item.bookmark))
+            .map(item => {
+                const textColor = item.isMain ? "0F172A" : (item.isTable ? "475569" : "334155");
+                const fontSizeHalfPt = item.isMain ? 21 : (item.isTable ? 19 : 20);
+                return new Paragraph({
+                    tabStops: [{ type: TabStopType.RIGHT, position: tocRightTabTwips, leader: LeaderType.DOT }],
+                    indent: item.depth > 1 ? { left: (item.depth - 1) * 240 } : undefined,
+                    spacing: { before: item.isMain ? 80 : 20, after: item.isMain ? 40 : 20 },
+                    children: [
+                        new InternalHyperlink({
+                            anchor: item.bookmark,
+                            children: [
+                                new TextRun({
+                                    text: item.title,
+                                    bold: !!item.isMain,
+                                    italics: !!item.isTable,
+                                    color: textColor,
+                                    size: fontSizeHalfPt
+                                })
+                            ]
+                        }),
+                        new TextRun({ children: [new Tab()], color: "94A3B8", size: fontSizeHalfPt }),
+                        new InternalHyperlink({
+                            anchor: item.bookmark,
+                            children: [new PageReference(item.bookmark)]
+                        })
+                    ]
+                });
+            });
+        prelimChildren.splice(tocInsertIndex, 0, ...docxTocParagraphs);
 
         // Assemble Running Headers and Footers with Dynamic Word Page Number Fields
         const commonHeader = new Header({
