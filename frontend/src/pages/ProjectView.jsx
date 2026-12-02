@@ -1410,6 +1410,7 @@ export default function ProjectView() {
 
       const dims = getPrintViewportDimensionsMm(payload?.marginPreset);
       const printIframe = document.createElement('iframe');
+      printIframe.scrolling = 'no';
       printIframe.style.position = 'fixed';
       printIframe.style.left = '-10000px';
       printIframe.style.top = '0';

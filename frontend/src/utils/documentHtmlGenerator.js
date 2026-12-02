@@ -2083,12 +2083,17 @@ export const paginatePrintDocument = (doc, marginPreset = 'normal') => {
 
     const { portHmm, landHmm } = getPrintViewportDimensionsMm(marginPreset);
     const MM_TO_PX = 96 / 25.4;
-    const SAFE_PORT_H = portHmm * MM_TO_PX * 0.96;
-    const SAFE_LAND_H = landHmm * MM_TO_PX * 0.96;
+    const EXACT_PORT_H = portHmm * MM_TO_PX;
+    const SAFE_PORT_H = EXACT_PORT_H * 0.96;
+    const EXACT_LAND_H = landHmm * MM_TO_PX;
     const anchors = {};
     let curPage = 1;
     let cursorY = 0;
     let prevMb = 0;
+
+    // Prevent Windows 17px vertical scrollbars in offscreen print iframes from narrowing line wrapping
+    const prevHtmlOverflow = doc.documentElement.style.overflow;
+    doc.documentElement.style.overflow = 'hidden';
 
     const recordIdsInside = (el, p) => {
         if (el.id && !anchors[el.id]) anchors[el.id] = p;
@@ -2116,14 +2121,14 @@ export const paginatePrintDocument = (doc, marginPreset = 'normal') => {
     };
 
     const advanceTallBlock = (height) => {
-        if (height <= SAFE_PORT_H) {
+        if (height <= EXACT_PORT_H) {
             cursorY += height;
             return;
         }
         const total = cursorY + height;
-        const extra = Math.floor(total / SAFE_PORT_H);
+        const extra = Math.floor(total / EXACT_PORT_H);
         curPage += extra;
-        cursorY = total % SAFE_PORT_H;
+        cursorY = total % EXACT_PORT_H;
         prevMb = 0;
     };
 
@@ -2155,8 +2160,12 @@ export const paginatePrintDocument = (doc, marginPreset = 'normal') => {
                     prevMb = 0;
                 }
                 recordIdsInside(el, curPage);
+                // Measure RTM at true A4 landscape printable width (273mm = 297mm - 2*12mm) so portrait iframe never inflates height
+                const prevW = el.style.width;
+                el.style.width = '273mm';
                 const h = el.getBoundingClientRect().height;
-                curPage += Math.max(1, Math.ceil(h / SAFE_LAND_H));
+                el.style.width = prevW;
+                curPage += Math.max(1, Math.ceil(Math.max(1, h - 4) / EXACT_LAND_H));
                 cursorY = 0;
                 prevMb = 0;
                 continue;
@@ -2248,7 +2257,11 @@ export const paginatePrintDocument = (doc, marginPreset = 'normal') => {
         }
     };
 
-    walk([...doc.body.children]);
+    try {
+        walk([...doc.body.children]);
+    } finally {
+        doc.documentElement.style.overflow = prevHtmlOverflow;
+    }
 
     doc.querySelectorAll('.toc-item').forEach((item) => {
         const link = item.querySelector('a.toc-link');

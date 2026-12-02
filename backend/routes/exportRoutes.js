@@ -2747,7 +2747,16 @@ router.post('/docx', async (req, res) => {
             docxChopH = 60;
         }
 
-        const { Document, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, Tab, TabStopType, LeaderType, Header, Footer, PageNumber, PageReference } = docx;
+        const { Document, Paragraph, TextRun, SimpleField, Table, TableRow, TableCell, HeadingLevel, AlignmentType, PageBreak, WidthType, ImageRun, Bookmark, BookmarkStart, BookmarkEnd, InternalHyperlink, Tab, TabStopType, LeaderType, Header, Footer } = docx;
+
+        // Emit ECMA-376 <w:fldSimple> fields with a styled visible cached fallback <w:t>
+        // so page numbers are ALWAYS visible immediately (Protected View / Web / Preview / Mac / WPS)
+        // AND Microsoft Word automatically evaluates live exact values on open without manual F9.
+        const createCachedFieldRuns = (instruction, cachedText, runStyle = {}) => {
+            const sf = new SimpleField(String(instruction));
+            sf.root.push(new TextRun({ text: String(cachedText ?? '1'), ...runStyle }));
+            return [sf];
+        };
 
         // Generate unique incremental bookmark IDs and record every emitted bookmark for safe PAGEREF resolution
         let docxBookmarkIdCounter = 1;
@@ -3012,8 +3021,24 @@ router.post('/docx', async (req, res) => {
             })
         );
 
+        const tocPlaceholder = prelimChildren.length; // temporary anchor before wordPageEstimator
         const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData, req.body?.clientPageMap);
-        const tocInsertIndex = prelimChildren.length;
+        const tocInsertIndex = tocPlaceholder;
+        const estTocPagesWord = Math.max(1, Math.ceil(docxTocItems.length / 36));
+        const estListPagesWord = Math.max(1, Math.ceil((figures.length + tables.length + 4) / 24));
+        const estFrontEndWord = 3 + estTocPagesWord + estListPagesWord;
+        const estBodyStartWord = estFrontEndWord + (options.glossary ? 2 : 1) + (options.rtm ? 1 : 0);
+        const firstBodySecNum = sectionOrder.find(s => options[s.key])?.defaultNum || 3;
+        const firstBodyPdfPage = Number(pageMap[String(firstBodySecNum)] || pageMap['3'] || 17);
+        const toWordEstPage = (pdfPageVal) => {
+            const p = parseInt(pdfPageVal, 10) || 1;
+            if (p <= 3) return String(p);
+            if (p < firstBodyPdfPage) {
+                const rel = (p - 4) / Math.max(1, firstBodyPdfPage - 4);
+                return String(Math.max(4, Math.min(estBodyStartWord - 1, Math.round(4 + rel * (estBodyStartWord - 5)))));
+            }
+            return String(Math.max(estBodyStartWord, Math.round(estBodyStartWord + (p - firstBodyPdfPage) * 0.68)));
+        };
 
         // 1.3 List of Figures (Starts on fresh page after Table of Contents)
         prelimChildren.push(
@@ -3044,12 +3069,7 @@ router.post('/docx', async (req, res) => {
                     }),
                     new TableCell({
                         children: [new Paragraph({ 
-                            children: [
-                                new InternalHyperlink({
-                                    anchor: f.bookmark,
-                                    children: [new PageReference(f.bookmark)]
-                                })
-                            ], 
+                            children: createCachedFieldRuns(`PAGEREF ${f.bookmark} \\h`, toWordEstPage(f.page || '1'), { color: "1E293B", size: 20 }), 
                             alignment: AlignmentType.RIGHT, 
                             spacing: { after: 25 } 
                         })],
@@ -3091,12 +3111,7 @@ router.post('/docx', async (req, res) => {
                     }),
                     new TableCell({
                         children: [new Paragraph({ 
-                            children: [
-                                new InternalHyperlink({
-                                    anchor: t.bookmark,
-                                    children: [new PageReference(t.bookmark)]
-                                })
-                            ], 
+                            children: createCachedFieldRuns(`PAGEREF ${t.bookmark} \\h`, toWordEstPage(t.page || '2'), { color: "1E293B", size: 20 }), 
                             alignment: AlignmentType.RIGHT, 
                             spacing: { after: 25 } 
                         })],
@@ -3475,13 +3490,20 @@ router.post('/docx', async (req, res) => {
             bodyChildren.push(new Paragraph({ children: [new PageBreak()] }));
         });
 
-        // Build live PAGEREF-based Table of Contents so Word automatically displays exact Word page numbers on open
+        // Build cached+live PAGEREF Table of Contents so page numbers are always visible immediately AND auto-update on open
         const tocRightTabTwips = Math.max(4000, 11906 - marginConfig.dxa.left - marginConfig.dxa.right);
+        let maxEstWordPage = estBodyStartWord;
         const docxTocParagraphs = docxTocItems
             .filter(item => item.bookmark && emittedDocxBookmarks.has(item.bookmark))
             .map(item => {
                 const textColor = item.isMain ? "0F172A" : (item.isTable ? "475569" : "334155");
                 const fontSizeHalfPt = item.isMain ? 21 : (item.isTable ? 19 : 20);
+                const estWordPage = item.anchorId === 'sec-cover' ? '1' :
+                    item.anchorId === 'sec-1-2' ? '4' :
+                    item.anchorId === 'sec-1-3' ? String(4 + estTocPagesWord) :
+                    item.anchorId === 'sec-1-4' ? String(4 + estTocPagesWord + Math.max(0, Math.ceil(figures.length / 26))) :
+                    toWordEstPage(item.page);
+                if (parseInt(estWordPage, 10) > maxEstWordPage) maxEstWordPage = parseInt(estWordPage, 10);
                 return new Paragraph({
                     tabStops: [{ type: TabStopType.RIGHT, position: tocRightTabTwips, leader: LeaderType.DOT }],
                     indent: item.depth > 1 ? { left: (item.depth - 1) * 240 } : undefined,
@@ -3500,32 +3522,31 @@ router.post('/docx', async (req, res) => {
                             ]
                         }),
                         new TextRun({ children: [new Tab()], color: "94A3B8", size: fontSizeHalfPt }),
-                        new InternalHyperlink({
-                            anchor: item.bookmark,
-                            children: [new PageReference(item.bookmark)]
+                        ...createCachedFieldRuns(`PAGEREF ${item.bookmark} \\h`, estWordPage, {
+                            bold: !!item.isMain,
+                            color: textColor,
+                            size: fontSizeHalfPt
                         })
                     ]
                 });
             });
         prelimChildren.splice(tocInsertIndex, 0, ...docxTocParagraphs);
 
-        // Assemble Running Headers and Footers with Dynamic Word Page Number Fields
+        // Assemble Running Headers and Footers with Explicit Right Tab Stops and Cached Dynamic Word Page Number Fields
+        const footerFontStyle = { font: fontConfig.docxName, size: 16, color: "64748B" };
         const commonHeader = new Header({
             children: [
                 new Paragraph({
+                    tabStops: [{ type: TabStopType.RIGHT, position: tocRightTabTwips }],
                     border: { bottom: { color: "CBD5E1", size: 6, style: docx.BorderStyle.SINGLE, space: 4 } },
                     children: [
                         new TextRun({
                             text: `${project.name || 'Humanoid Requirement Specification'} - Requirement Specification`,
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
+                            ...footerFontStyle
                         }),
                         new TextRun({
-                            text: `\t\tVersion ${project.docVersion || 'v1.0'}`,
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
+                            text: `\tVersion ${project.docVersion || 'v1.0'}`,
+                            ...footerFontStyle
                         })
                     ]
                 })
@@ -3535,38 +3556,23 @@ router.post('/docx', async (req, res) => {
         const commonFooter = new Footer({
             children: [
                 new Paragraph({
+                    tabStops: [{ type: TabStopType.RIGHT, position: tocRightTabTwips }],
                     border: { top: { color: "CBD5E1", size: 6, style: docx.BorderStyle.SINGLE, space: 4 } },
                     children: [
                         new TextRun({
                             text: "Confidential & Proprietary",
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
+                            ...footerFontStyle
                         }),
                         new TextRun({
-                            text: "\t\tPage ",
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
+                            text: "\tPage ",
+                            ...footerFontStyle
                         }),
-                        new TextRun({
-                            children: [PageNumber.CURRENT],
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
-                        }),
+                        ...createCachedFieldRuns("PAGE", "1", footerFontStyle),
                         new TextRun({
                             text: " of ",
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
+                            ...footerFontStyle
                         }),
-                        new TextRun({
-                            children: [PageNumber.TOTAL_PAGES],
-                            font: fontConfig.docxName,
-                            size: 16,
-                            color: "64748B"
-                        })
+                        ...createCachedFieldRuns("NUMPAGES", String(maxEstWordPage), footerFontStyle)
                     ]
                 })
             ]
