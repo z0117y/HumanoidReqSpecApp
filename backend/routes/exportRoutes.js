@@ -713,6 +713,20 @@ const extractImageMetadataCheerio = (img, block, idx, $, renumberInfo = null) =>
     return result;
 };
 
+// Deduplicate HTML element IDs and Word bookmark names deterministically in document order
+const makeUniqueId = (base, usedSet, sep = '-') => {
+    if (!usedSet) return base;
+    if (!usedSet.has(base)) {
+        usedSet.add(base);
+        return base;
+    }
+    let idx = 2;
+    while (usedSet.has(`${base}${sep}${idx}`)) idx++;
+    const unique = `${base}${sep}${idx}`;
+    usedSet.add(unique);
+    return unique;
+};
+
 // Build complete hierarchical Table of Contents items with Clickable Navigation Anchors
 const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, project = null, preExtractedTables = null, rtmData = [], clientPageMap = null) => {
     const calculatedMap = calculateDocumentPages(options, sectionOrder, projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData);
@@ -721,6 +735,8 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
         : calculatedMap;
     const getPageNum = (id) => String(pageMap[id] || getSectionPageNum(id));
     const items = [];
+    const usedSecAnchors = new Set(['sec-cover', 'sec-1', 'sec-1-1', 'sec-1-2', 'sec-1-3', 'sec-1-4', 'sec-1-5', 'sec-1-5-1', 'sec-1-5-2', 'sec-1-6', 'sec-1-7', 'sec-2']);
+    const usedSecBookmarks = new Set(['bm_sec_cover', 'bm_sec_1', 'bm_sec_1_1', 'bm_sec_1_2', 'bm_sec_1_3', 'bm_sec_1_4', 'bm_sec_1_5', 'bm_sec_1_5_1', 'bm_sec_1_5_2', 'bm_sec_1_6', 'bm_sec_1_7', 'bm_sec_2']);
 
     // Cover Page (Page 1) matching HTG Standard
     if (project) {
@@ -805,11 +821,11 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                 depth: Math.min(depth, 4),
                 isMain: false,
                 isTable: false,
-                anchorId: `sec-${anchorSlug}`,
-                bookmark: `bm_sec_${bIdStr.replace(/\./g, '_')}`
+                anchorId: makeUniqueId(`sec-${anchorSlug}`, usedSecAnchors, '-'),
+                bookmark: makeUniqueId(`bm_sec_${bIdStr.replace(/\./g, '_')}`, usedSecBookmarks, '_')
             });
 
-            // Fast Table linking: Reuse pre-extracted tables list to skip redundant Cheerio parsing
+            // Fast Table linking: Reuse pre-extracted tables list (including pre-deduplicated anchors/bookmarks)
             let blockTables = [];
             if (preExtractedTables && Array.isArray(preExtractedTables)) {
                 blockTables = preExtractedTables.filter(t => t.sectionId === b.id);
@@ -834,8 +850,8 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
                     depth: Math.min(depth + 1, 5),
                     isMain: false,
                     isTable: true,
-                    anchorId: `tab-${tblSlug}`,
-                    bookmark: tblBm
+                    anchorId: t.anchorId || `tab-${tblSlug}`,
+                    bookmark: t.bookmark || tblBm
                 });
             });
         });
@@ -844,29 +860,33 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
     return items;
 };
 
-// Helper to extract Figures and Tables for List of Figures & List of Tables with anchors
+// Helper to extract Figures and Tables for List of Figures & List of Tables with unique anchors & bookmarks
 const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}, sectionOrder = null) => {
     const figures = [];
     const tables = [];
+    const usedAnchors = new Set();
+    const usedBookmarks = new Set();
 
     // Standard Tables
     if (exportOptions.details) {
-        tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), anchorId: 'tab-1-1', bookmark: 'bm_tab_1_1' });
-        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: String(pageMap['tab-1-2'] || pageMap['1.1'] || 3), anchorId: 'tab-1-2', bookmark: 'bm_tab_1_2' });
+        tables.push({ num: 'Table 1.1', title: 'Document Identification Details', page: String(pageMap['1.1'] || 2), anchorId: makeUniqueId('tab-1-1', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_1', usedBookmarks, '_') });
+        tables.push({ num: 'Table 1.2', title: 'Document Revision History', page: String(pageMap['tab-1-2'] || pageMap['1.1'] || 3), anchorId: makeUniqueId('tab-1-2', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_2', usedBookmarks, '_') });
     }
     if (exportOptions.glossary) {
-        if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: String(pageMap['1.5.1'] || 5), anchorId: 'tab-1-5-1', bookmark: 'bm_tab_1_5_1' });
-        if (guidanceList && guidanceList.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents', page: String(pageMap['1.5.2'] || 5), anchorId: 'tab-1-5-2', bookmark: 'bm_tab_1_5_2' });
-        if (glossaryList && glossaryList.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 6), anchorId: 'tab-1-6-1', bookmark: 'bm_tab_1_6_1' });
-        if (acronymsList && acronymsList.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 8), anchorId: 'tab-1-7-1', bookmark: 'bm_tab_1_7_1' });
+        if (complianceList && complianceList.length > 0) tables.push({ num: 'Table 1.5.1', title: 'Compliance Standards', page: String(pageMap['1.5.1'] || 5), anchorId: makeUniqueId('tab-1-5-1', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_5_1', usedBookmarks, '_') });
+        if (guidanceList && guidanceList.length > 0) tables.push({ num: 'Table 1.5.2', title: 'Guidance Documents', page: String(pageMap['1.5.2'] || 5), anchorId: makeUniqueId('tab-1-5-2', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_5_2', usedBookmarks, '_') });
+        if (glossaryList && glossaryList.length > 0) tables.push({ num: 'Table 1.6.1', title: 'Terms and Definitions', page: String(pageMap['1.6'] || 6), anchorId: makeUniqueId('tab-1-6-1', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_6_1', usedBookmarks, '_') });
+        if (acronymsList && acronymsList.length > 0) tables.push({ num: 'Table 1.7.1', title: 'Acronyms and Abbreviations', page: String(pageMap['1.7'] || 8), anchorId: makeUniqueId('tab-1-7-1', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_1_7_1', usedBookmarks, '_') });
     }
     if (exportOptions.rtm && rtmData.length > 0) {
-        tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 11), anchorId: 'tab-2-1', bookmark: 'bm_tab_2_1' });
+        tables.push({ num: 'Table 2.1', title: 'Requirements Traceability Matrix (RTM)', page: String(pageMap['2'] || 11), anchorId: makeUniqueId('tab-2-1', usedAnchors, '-'), bookmark: makeUniqueId('bm_tab_2_1', usedBookmarks, '_') });
     }
 
     // Scan blocks for figures and requirement tables
     const pb = projectBlocks || {};
-    const sectionKeys = ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
+    const sectionKeys = (Array.isArray(sectionOrder) && sectionOrder.length > 0)
+        ? sectionOrder.map(s => s.key)
+        : ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
     sectionKeys.forEach(key => {
         if (!exportOptions[key]) return;
         const secMeta = Array.isArray(sectionOrder) ? sectionOrder.find(s => s.key === key) : null;
@@ -895,10 +915,12 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         num: meta.num, 
                         title: meta.title, 
                         section: b.title, 
-                        sectionId: b.id, 
+                        sectionId: b.id,
+                        sourceType: 'figure',
+                        localIdx: idx,
                         page: String(getFigurePageNum(meta.num, b.id, pageMap)), 
-                        anchorId: `fig-${figSlug}`, 
-                        bookmark: figBm 
+                        anchorId: makeUniqueId(`fig-${figSlug}`, usedAnchors, '-'), 
+                        bookmark: makeUniqueId(figBm, usedBookmarks, '_') 
                     });
                 });
 
@@ -906,17 +928,20 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
                     if ($(img).closest('figure').length === 0) {
-                        const meta = extractImageMetadataCheerio(img, b, standaloneImgIdx++, $, renumberInfo);
+                        const sIdx = standaloneImgIdx++;
+                        const meta = extractImageMetadataCheerio(img, b, sIdx, $, renumberInfo);
                         const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                         const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                         figures.push({ 
                             num: meta.num, 
                             title: meta.title, 
                             section: b.title, 
-                            sectionId: b.id, 
+                            sectionId: b.id,
+                            sourceType: 'standalone-img',
+                            localIdx: sIdx,
                             page: String(getFigurePageNum(meta.num, b.id, pageMap)), 
-                            anchorId: `fig-${figSlug}`, 
-                            bookmark: figBm 
+                            anchorId: makeUniqueId(`fig-${figSlug}`, usedAnchors, '-'), 
+                            bookmark: makeUniqueId(figBm, usedBookmarks, '_') 
                         });
                     }
                 });
@@ -930,10 +955,12 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                     tables.push({ 
                         num: meta.num, 
                         title: meta.title, 
-                        sectionId: b.id, 
+                        sectionId: b.id,
+                        sourceType: 'table',
+                        localIdx: idx,
                         page: String(getTablePageNum(meta.num, b.id, pageMap)), 
-                        anchorId: `tab-${tblSlug}`, 
-                        bookmark: tblBm 
+                        anchorId: makeUniqueId(`tab-${tblSlug}`, usedAnchors, '-'), 
+                        bookmark: makeUniqueId(tblBm, usedBookmarks, '_') 
                     });
                 });
             }
@@ -954,10 +981,12 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 tables.push({ 
                     num: tblNum, 
                     title: caption, 
-                    sectionId: b.id, 
+                    sectionId: b.id,
+                    sourceType: 'skeleton',
+                    localIdx: 0,
                     page: String(getTablePageNum(tblNum, b.id, pageMap)), 
-                    anchorId: `tab-${tblSlug}`, 
-                    bookmark: tblBm 
+                    anchorId: makeUniqueId(`tab-${tblSlug}`, usedAnchors, '-'), 
+                    bookmark: makeUniqueId(tblBm, usedBookmarks, '_') 
                 });
             }
 
@@ -1858,8 +1887,8 @@ const buildHtmlDocument = (data) => {
 `;
         }
 
-        // Helper to inject anchor IDs into HTML content (figures, tables, images)
-        const injectAnchorsIntoContent = (content, block, renumberInfo = null) => {
+        // Helper to inject unique anchor IDs into HTML content (figures, tables, images)
+        const injectAnchorsIntoContent = (content, block, renumberInfo = null, preFigures = [], preTables = []) => {
             if (!content) return '';
             // FAST PATH: If block has no figure, image, or table, skip Cheerio completely!
             if (!content.includes('<figure') && !content.includes('<img') && !content.includes('<table')) {
@@ -1869,42 +1898,45 @@ const buildHtmlDocument = (data) => {
                 const $ = cheerio.load(content, null, false);
                 $('figure').each((idx, fig) => {
                     const meta = extractFigureMetadataCheerio(fig, block, idx, $, renumberInfo);
-                    const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    $(fig).attr('id', `fig-${figSlug}`);
+                    const preFig = preFigures.find(f => f.sourceType === 'figure' && f.localIdx === idx);
+                    const figAnchorId = preFig?.anchorId || `fig-${meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
+                    $(fig).attr('id', figAnchorId);
                     const cap = $(fig).find('figcaption');
                     if (cap.length > 0) {
-                        cap.html(`<h5 class="figure-caption" id="fig-${figSlug}">${meta.num}: ${meta.title}</h5>`);
+                        cap.html(`<h5 class="figure-caption">${meta.num}: ${meta.title}</h5>`);
                     } else {
-                        $(fig).append(`<figcaption><h5 class="figure-caption" id="fig-${figSlug}">${meta.num}: ${meta.title}</h5></figcaption>`);
+                        $(fig).append(`<figcaption><h5 class="figure-caption">${meta.num}: ${meta.title}</h5></figcaption>`);
                     }
                 });
                 let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
                     if ($(img).closest('figure').length === 0) {
-                        const meta = extractImageMetadataCheerio(img, block, standaloneImgIdx++, $, renumberInfo);
-                        const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                        $(img).attr('id', `fig-${figSlug}`);
+                        const sIdx = standaloneImgIdx++;
+                        const meta = extractImageMetadataCheerio(img, block, sIdx, $, renumberInfo);
+                        const preImg = preFigures.find(f => f.sourceType === 'standalone-img' && f.localIdx === sIdx);
+                        const figAnchorId = preImg?.anchorId || `fig-${meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
+                        $(img).attr('id', figAnchorId);
                     }
                 });
                 $('table').each((idx, tbl) => {
                     const meta = extractTableMetadataCheerio(tbl, block, idx, $, renumberInfo);
-                    const tblSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-                    $(tbl).attr('id', `tab-${tblSlug}`);
+                    const preTbl = preTables.find(t => t.sourceType === 'table' && t.localIdx === idx);
+                    const tblAnchorId = preTbl?.anchorId || `tab-${meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase()}`;
 
-                    // Also tag preceding .table-caption if present
+                    // Tag only the preceding .table-caption with tblAnchorId so #anchor jumps cleanly above the caption (no duplicate id)
                     let prev = $(tbl).prev();
                     let step = 0;
                     let capFound = false;
                     while (prev.length > 0 && step < 4) {
                         if (prev.is('table')) break;
                         if (prev.hasClass('table-caption')) {
-                            prev.replaceWith(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
+                            prev.replaceWith(`<h5 class="table-caption" id="${tblAnchorId}">${meta.num}: ${meta.title}</h5>`);
                             capFound = true;
                             break;
                         }
                         const innerCap = prev.find('.table-caption').first();
                         if (innerCap.length > 0) {
-                            innerCap.replaceWith(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
+                            innerCap.replaceWith(`<h5 class="table-caption" id="${tblAnchorId}">${meta.num}: ${meta.title}</h5>`);
                             capFound = true;
                             break;
                         }
@@ -1912,7 +1944,7 @@ const buildHtmlDocument = (data) => {
                         step++;
                     }
                     if (!capFound) {
-                        $(tbl).before(`<h5 class="table-caption" id="tab-${tblSlug}">${meta.num}: ${meta.title}</h5>`);
+                        $(tbl).before(`<h5 class="table-caption" id="${tblAnchorId}">${meta.num}: ${meta.title}</h5>`);
                     }
                 });
                 return $.html();
@@ -1923,6 +1955,7 @@ const buildHtmlDocument = (data) => {
 
         // Sections 3, 4, 5, 6
         const pb = projectBlocks || {};
+        const usedHtmlSecAnchors = new Set(['sec-cover', 'sec-1', 'sec-1-1', 'sec-1-2', 'sec-1-3', 'sec-1-4', 'sec-1-5', 'sec-1-5-1', 'sec-1-5-2', 'sec-1-6', 'sec-1-7', 'sec-2']);
         sectionOrder.forEach(sec => {
             if (!options[sec.key]) return;
             const blocks = pb[sec.key] || 
@@ -1954,17 +1987,19 @@ const buildHtmlDocument = (data) => {
                 }
                 const depth = displayBlockId.split('.').length;
                 const headingTag = depth <= 2 ? 'h2' : (depth === 3 ? 'h3' : 'h4');
-                const blockAnchor = `sec-${displayBlockId.replace(/\./g, '-')}`;
+                const blockAnchor = makeUniqueId(`sec-${displayBlockId.replace(/\./g, '-')}`, usedHtmlSecAnchors, '-');
 
                 html += `
   <${headingTag} id="${blockAnchor}">${displayBlockId} ${block.title}</${headingTag}>
 `;
 
-                // Content (preserves images, custom tables, and rich text with anchors)
+                // Content (preserves images, custom tables, and rich text with unique anchors)
                 if (block.content) {
+                    const blockPreFigures = figures.filter(f => f.sectionId === block.id);
+                    const blockPreTables = tables.filter(t => t.sectionId === block.id);
                     html += `
   <div class="block-content" style="margin-bottom: 14px;">
-    ${injectAnchorsIntoContent(block.content, block, renumberInfo)}
+    ${injectAnchorsIntoContent(block.content, block, renumberInfo, blockPreFigures, blockPreTables)}
   </div>
 `;
                 }
@@ -2027,15 +2062,25 @@ function buildLightHtmlForPass1(html) {
     });
 }
 
-// Inject exact physical page numbers from Pass 1 PDF bookmarks directly into the HTML TOC/LOF/LOT
-function injectExactPagesIntoHtml(html, { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage }) {
+// Inject exact physical page numbers from Pass 1 PDF named destinations & bookmarks directly into the HTML TOC/LOF/LOT
+function injectExactPagesIntoHtml(html, { anchorToPage, titleToPage, titleToPages, sectionNumToPage, tableNumToPage, figureNumToPage }) {
     try {
         const $ = cheerio.load(html);
         const clean = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const cleanMap = {};
-        Object.entries(titleToPage || {}).forEach(([k, v]) => {
-            cleanMap[clean(k)] = v;
-        });
+        const cleanPagesMap = {};
+        if (titleToPages && Object.keys(titleToPages).length > 0) {
+            Object.entries(titleToPages).forEach(([k, pages]) => {
+                const cln = clean(k);
+                if (!cleanPagesMap[cln]) cleanPagesMap[cln] = [];
+                cleanPagesMap[cln].push(...pages);
+            });
+        } else {
+            Object.entries(titleToPage || {}).forEach(([k, v]) => {
+                const cln = clean(k);
+                if (!cleanPagesMap[cln]) cleanPagesMap[cln] = [v];
+            });
+        }
+        const seenInGroup = {};
 
         $('.toc-item').each((_, item) => {
             const $item = $(item);
@@ -2043,10 +2088,25 @@ function injectExactPagesIntoHtml(html, { titleToPage, sectionNumToPage, tableNu
             const pageEl = $item.find('.toc-page').first();
             if (!titleEl.length || !pageEl.length) return;
 
+            // 1. Exact named destination lookup via the link's unique #anchorId (guarantees 1:1 link target = printed page)
+            const href = $item.find('a.toc-link').attr('href') || '';
+            const anchorId = href.startsWith('#') ? href.slice(1) : '';
+            if (anchorId && anchorToPage && anchorToPage[anchorId]) {
+                pageEl.text(String(anchorToPage[anchorId]));
+                return;
+            }
+
             const raw = titleEl.text().trim();
             const cln = clean(raw);
-            if (cleanMap[cln]) {
-                pageEl.text(String(cleanMap[cln]));
+            // Track occurrence index separately for TOC vs LOF/LOT lists so duplicate titles never overwrite earlier blocks
+            const group = $item.find('strong').length > 0 ? 'list' : 'toc';
+            const groupKey = `${group}:${cln}`;
+            const occIdx = seenInGroup[groupKey] || 0;
+            seenInGroup[groupKey] = occIdx + 1;
+
+            if (cleanPagesMap[cln] && cleanPagesMap[cln].length > 0) {
+                const picked = cleanPagesMap[cln][Math.min(occIdx, cleanPagesMap[cln].length - 1)];
+                pageEl.text(String(picked));
                 return;
             }
             const tblMatch = raw.match(/Table\s+([\d.]+)/i);
@@ -2082,7 +2142,7 @@ function injectExactPagesIntoHtml(html, { titleToPage, sectionNumToPage, tableNu
     }
 }
 
-// Extract exact physical page numbers from PDF outline bookmarks generated by Chromium
+// Extract exact physical page numbers from PDF named destinations (/Dests) and outline bookmarks generated by Chromium
 function extractPageMapFromPdfBuffer(pdfBuf) {
     try {
         const buf = Buffer.isBuffer(pdfBuf) ? pdfBuf : Buffer.from(pdfBuf);
@@ -2095,8 +2155,20 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
             objToPage[m[1]] = idx + 1;
         });
 
+        // Direct named destinations generated by Chromium for every HTML id="sec-* / tab-* / fig-*"
+        const anchorToPage = {};
+        const destRegex = /\/((?:sec|tab|fig)-[A-Za-z0-9_-]+)\s*\[\s*(\d+)\s+0\s+R/g;
+        let dm;
+        while ((dm = destRegex.exec(str)) !== null) {
+            const p = objToPage[dm[2]];
+            if (p && !anchorToPage[dm[1]]) {
+                anchorToPage[dm[1]] = p;
+            }
+        }
+
         const outlineRegex = /\/Title\s*\((.*?)\)\s*\/Dest\s*\[\s*(\d+)\s+0\s+R/g;
         const titleToPage = {};
+        const titleToPages = {};
         const sectionNumToPage = {};
         const tableNumToPage = {};
         const figureNumToPage = {};
@@ -2106,20 +2178,23 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
             const objId = m[2];
             const pageNum = objToPage[objId];
             if (pageNum) {
-                titleToPage[rawTitle.toLowerCase()] = pageNum;
+                const titleKey = rawTitle.toLowerCase();
+                if (!titleToPage[titleKey]) titleToPage[titleKey] = pageNum;
+                if (!titleToPages[titleKey]) titleToPages[titleKey] = [];
+                titleToPages[titleKey].push(pageNum);
 
                 const tblMatch = rawTitle.match(/^Table\s+([\d.]+)/i);
                 if (tblMatch) {
                     const tblId = tblMatch[1].replace(/\.$/, '');
-                    tableNumToPage[tblId] = pageNum;
-                    tableNumToPage[`table ${tblId}`.toLowerCase()] = pageNum;
+                    if (!tableNumToPage[tblId]) tableNumToPage[tblId] = pageNum;
+                    if (!tableNumToPage[`table ${tblId}`.toLowerCase()]) tableNumToPage[`table ${tblId}`.toLowerCase()] = pageNum;
                 }
 
                 const figMatch = rawTitle.match(/^Figure\s+([\d.]+)/i);
                 if (figMatch) {
                     const figId = figMatch[1].replace(/\.$/, '');
-                    figureNumToPage[figId] = pageNum;
-                    figureNumToPage[`figure ${figId}`.toLowerCase()] = pageNum;
+                    if (!figureNumToPage[figId]) figureNumToPage[figId] = pageNum;
+                    if (!figureNumToPage[`figure ${figId}`.toLowerCase()]) figureNumToPage[`figure ${figId}`.toLowerCase()] = pageNum;
                 }
 
                 const secMatch = rawTitle.match(/^([\d.]+)/);
@@ -2131,10 +2206,10 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
                 }
             }
         }
-        return { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage, totalPages: pageMatches.length };
+        return { anchorToPage, titleToPage, titleToPages, sectionNumToPage, tableNumToPage, figureNumToPage, totalPages: pageMatches.length };
     } catch (e) {
         console.warn('extractPageMapFromPdfBuffer notice:', e.message);
-        return { titleToPage: {}, sectionNumToPage: {}, tableNumToPage: {}, figureNumToPage: {}, totalPages: 0 };
+        return { anchorToPage: {}, titleToPage: {}, titleToPages: {}, sectionNumToPage: {}, tableNumToPage: {}, figureNumToPage: {}, totalPages: 0 };
     }
 }
 
@@ -2322,8 +2397,8 @@ const getImageType = (src, buffer) => {
     return 'png';
 };
 
-// Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists, and exact bookmarks)
-const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block = null, renumberInfo = null) => {
+// Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists, and exact unique bookmarks)
+const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block = null, renumberInfo = null, preFigures = [], preTables = []) => {
     const { Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, WidthType, HeadingLevel } = docxLib;
     if (!htmlContent) return [];
     
@@ -2360,8 +2435,10 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block =
                     console.error('Error processing figure image:', e);
                 }
             }
-            const meta = extractFigureMetadataCheerio(el, block, figIdx++, $, renumberInfo);
-            const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const fIdx = figIdx++;
+            const meta = extractFigureMetadataCheerio(el, block, fIdx, $, renumberInfo);
+            const preFig = preFigures.find(f => f.sourceType === 'figure' && f.localIdx === fIdx);
+            const figBm = preFig?.bookmark || ('bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_'));
             const capText = `${meta.num}: ${meta.title}`;
             const runs = [new TextRun({ text: capText, italics: true, bold: true, color: "334155" })];
             elements.push(new Paragraph({
@@ -2377,7 +2454,7 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block =
             const capText = $el.text().trim();
             if (capText) {
                 const meta = parseTableCaption(capText, `Table ${block?.id || '0'}.1`, 'Specification Table');
-                const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                const tblBm = preTables[0]?.bookmark || ('bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_'));
                 const runs = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "1E293B" })];
                 elements.push(new Paragraph({
                     children: createBookmark ? [createBookmark(tblBm, runs)] : runs,
@@ -2407,8 +2484,10 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block =
                     }));
                 } catch (e) {}
             }
-            const meta = extractImageMetadataCheerio(el, block, standaloneImgIdx++, $, renumberInfo);
-            const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const sIdx = standaloneImgIdx++;
+            const meta = extractImageMetadataCheerio(el, block, sIdx, $, renumberInfo);
+            const preImg = preFigures.find(f => f.sourceType === 'standalone-img' && f.localIdx === sIdx);
+            const figBm = preImg?.bookmark || ('bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_'));
             const runs = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "334155" })];
             elements.push(new Paragraph({
                 children: createBookmark ? [createBookmark(figBm, runs)] : runs,
@@ -2417,10 +2496,12 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block =
             return;
         }
 
-        // 2. Custom Tables (with canonical bookmarked caption matching List of Tables)
+        // 2. Custom Tables (with canonical unique bookmarked caption matching List of Tables)
         if (tagName === 'table') {
-            const meta = extractTableMetadataCheerio(el, block, tblIdx++, $, renumberInfo);
-            const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const tIdx = tblIdx++;
+            const meta = extractTableMetadataCheerio(el, block, tIdx, $, renumberInfo);
+            const preTbl = preTables.find(t => t.sourceType === 'table' && t.localIdx === tIdx);
+            const tblBm = preTbl?.bookmark || ('bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_'));
             const capRuns = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "1E293B" })];
             elements.push(new Paragraph({
                 children: createBookmark ? [createBookmark(tblBm, capRuns)] : capRuns,
@@ -3317,6 +3398,7 @@ router.post('/docx', async (req, res) => {
                 defaultNum: sec.defaultNum
             };
 
+            const usedDocxSecBookmarks = new Set(['bm_sec_cover', 'bm_sec_1', 'bm_sec_1_1', 'bm_sec_1_2', 'bm_sec_1_3', 'bm_sec_1_4', 'bm_sec_1_5', 'bm_sec_1_5_1', 'bm_sec_1_5_2', 'bm_sec_1_6', 'bm_sec_1_7', 'bm_sec_2']);
             blocks.forEach(block => {
                 let displayBlockId = block.displayNumber || block.id;
                 if (options?.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
@@ -3331,7 +3413,7 @@ router.post('/docx', async (req, res) => {
                 else if (depth === 3) hLevel = HeadingLevel.HEADING_3;
                 else if (depth >= 4) hLevel = HeadingLevel.HEADING_4;
 
-                const blockBm = `bm_sec_${displayBlockId.replace(/\./g, '_')}`;
+                const blockBm = makeUniqueId(`bm_sec_${displayBlockId.replace(/\./g, '_')}`, usedDocxSecBookmarks, '_');
 
                 bodyChildren.push(
                     new Paragraph({
@@ -3343,9 +3425,11 @@ router.post('/docx', async (req, res) => {
                     })
                 );
 
-                // Parse rich content (preserves custom tables, figures, images, and lists!)
+                // Parse rich content (preserves custom tables, figures, images, and lists with unique bookmarks!)
                 if (block.content) {
-                    const parsedContent = htmlToDocxElements(block.content, docx, createBookmark, block, renumberInfo);
+                    const blockPreFigures = figures.filter(f => f.sectionId === block.id);
+                    const blockPreTables = tables.filter(t => t.sectionId === block.id);
+                    const parsedContent = htmlToDocxElements(block.content, docx, createBookmark, block, renumberInfo, blockPreFigures, blockPreTables);
                     if (parsedContent.length > 0) {
                         bodyChildren.push(...parsedContent);
                     }
