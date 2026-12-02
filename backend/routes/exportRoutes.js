@@ -845,7 +845,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
 };
 
 // Helper to extract Figures and Tables for List of Figures & List of Tables with anchors
-const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}) => {
+const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}, sectionOrder = null) => {
     const figures = [];
     const tables = [];
 
@@ -869,6 +869,13 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     const sectionKeys = ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
     sectionKeys.forEach(key => {
         if (!exportOptions[key]) return;
+        const secMeta = Array.isArray(sectionOrder) ? sectionOrder.find(s => s.key === key) : null;
+        const renumberInfo = secMeta ? {
+            active: !!exportOptions?.renumberConsecutively,
+            num: secMeta.num,
+            defaultNum: secMeta.defaultNum
+        } : null;
+
         const blocks = pb[key] || 
                        (key === 'BusinessRS' ? pb['Business Requirements'] :
                         key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
@@ -881,7 +888,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
             if (b.content && (b.content.includes('<figure') || b.content.includes('<img') || b.content.includes('<table'))) {
                 const $ = cheerio.load(b.content);
                 $('figure').each((idx, fig) => {
-                    const meta = extractFigureMetadataCheerio(fig, b, idx, $);
+                    const meta = extractFigureMetadataCheerio(fig, b, idx, $, renumberInfo);
                     const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                     figures.push({ 
@@ -899,7 +906,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 let standaloneImgIdx = 0;
                 $('img').each((idx, img) => {
                     if ($(img).closest('figure').length === 0) {
-                        const meta = extractImageMetadataCheerio(img, b, standaloneImgIdx++, $);
+                        const meta = extractImageMetadataCheerio(img, b, standaloneImgIdx++, $, renumberInfo);
                         const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                         const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                         figures.push({ 
@@ -917,7 +924,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                 // Check for custom tables inside content
                 $('table').each((idx, tbl) => {
                     foundTbl = true;
-                    const meta = extractTableMetadataCheerio(tbl, b, idx, $);
+                    const meta = extractTableMetadataCheerio(tbl, b, idx, $, renumberInfo);
                     const tblSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                     const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                     tables.push({ 
@@ -934,7 +941,13 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
             // If no table inside content, check standard skeleton
             if (!foundTbl && standardTableSkeletons[b.id]) {
                 const skel = standardTableSkeletons[b.id];
-                const tblNum = skel.tableNum;
+                let tblNum = skel.tableNum;
+                if (renumberInfo?.active && renumberInfo.defaultNum && renumberInfo.num !== renumberInfo.defaultNum) {
+                    const origPrefix = `Table ${renumberInfo.defaultNum}.`;
+                    if (tblNum.startsWith(origPrefix)) {
+                        tblNum = `Table ${renumberInfo.num}.${tblNum.slice(origPrefix.length)}`;
+                    }
+                }
                 const caption = skel.caption || skel.title;
                 const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                 const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -1234,7 +1247,7 @@ const buildHtmlDocument = (data) => {
         const pageMap = (clientMap && Object.keys(clientMap).length > 0)
             ? { ...calculatedMap, ...clientMap }
             : calculatedMap;
-        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap, sectionOrder);
 
         // Build HTML template
         let html = `<!DOCTYPE html>
@@ -1967,14 +1980,116 @@ const buildHtmlDocument = (data) => {
     return { html, project, marginConfig, fontConfig };
 };
 
+// Extract natural image dimensions from data:image base64 headers in Node (<5ms, zero browser memory)
+function getImageDimensionsFromDataUri(dataUri) {
+    try {
+        const m = dataUri.match(/^data:image\/([^;]+);base64,(.+)$/i);
+        if (!m) return null;
+        const type = m[1].toLowerCase();
+        const buf = Buffer.from(m[2].slice(0, 44000), 'base64');
+        if (type.includes('png') && buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+            return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+        }
+        if ((type.includes('jpeg') || type.includes('jpg')) && buf.length > 4) {
+            let i = 2;
+            while (i + 9 < buf.length) {
+                if (buf[i] !== 0xFF) break;
+                const marker = buf[i + 1];
+                const len = buf.readUInt16BE(i + 2);
+                if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+                    return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+                }
+                i += 2 + len;
+            }
+        }
+        if (type.includes('gif') && buf.length >= 10) {
+            return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+        }
+        if (type.includes('svg')) {
+            const text = buf.toString('utf8');
+            const vb = text.match(/viewBox=["'][\d.\s-]+[\s,]+[\d.\s-]+[\s,]+([\d.]+)[\s,]+([\d.]+)["']/i);
+            if (vb) return { width: parseFloat(vb[1]), height: parseFloat(vb[2]) };
+        }
+    } catch (e) {}
+    return null;
+}
+
+// Replace heavy base64 images with aspect-ratio-matched SVGs for fast, low-memory Pass 1 pagination
+function buildLightHtmlForPass1(html) {
+    return html.replace(/(<img\b[^>]*\bsrc=)(["'])(data:image\/[^"']+)\2([^>]*>)/gi, (full, pre, q, uri, post) => {
+        const dims = getImageDimensionsFromDataUri(uri);
+        if (dims && dims.width > 0 && dims.height > 0) {
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${dims.width}" height="${dims.height}" viewBox="0 0 ${dims.width} ${dims.height}"></svg>`;
+            const svgUri = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+            return `${pre}${q}${svgUri}${q}${post}`;
+        }
+        return full;
+    });
+}
+
+// Inject exact physical page numbers from Pass 1 PDF bookmarks directly into the HTML TOC/LOF/LOT
+function injectExactPagesIntoHtml(html, { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage }) {
+    try {
+        const $ = cheerio.load(html);
+        const clean = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const cleanMap = {};
+        Object.entries(titleToPage || {}).forEach(([k, v]) => {
+            cleanMap[clean(k)] = v;
+        });
+
+        $('.toc-item').each((_, item) => {
+            const $item = $(item);
+            const titleEl = $item.find('.toc-title').first();
+            const pageEl = $item.find('.toc-page').first();
+            if (!titleEl.length || !pageEl.length) return;
+
+            const raw = titleEl.text().trim();
+            const cln = clean(raw);
+            if (cleanMap[cln]) {
+                pageEl.text(String(cleanMap[cln]));
+                return;
+            }
+            const tblMatch = raw.match(/Table\s+([\d.]+)/i);
+            if (tblMatch) {
+                const tblId = tblMatch[1].replace(/\.$/, '');
+                if (tableNumToPage && tableNumToPage[tblId]) {
+                    pageEl.text(String(tableNumToPage[tblId]));
+                    return;
+                }
+            }
+            const figMatch = raw.match(/Figure\s+([\d.]+)/i);
+            if (figMatch) {
+                const figId = figMatch[1].replace(/\.$/, '');
+                if (figureNumToPage && figureNumToPage[figId]) {
+                    pageEl.text(String(figureNumToPage[figId]));
+                    return;
+                }
+            }
+            const secMatch = raw.match(/^([\d.]+)/);
+            if (secMatch) {
+                const secId = secMatch[1].replace(/\.$/, '');
+                if (sectionNumToPage && sectionNumToPage[secId]) {
+                    pageEl.text(String(sectionNumToPage[secId]));
+                    return;
+                }
+            }
+        });
+
+        return $.html();
+    } catch (e) {
+        console.warn('injectExactPagesIntoHtml notice:', e.message);
+        return html;
+    }
+}
+
 // Extract exact physical page numbers from PDF outline bookmarks generated by Chromium
 function extractPageMapFromPdfBuffer(pdfBuf) {
     try {
         const buf = Buffer.isBuffer(pdfBuf) ? pdfBuf : Buffer.from(pdfBuf);
         const str = buf.toString('latin1');
 
-        // Locate all page objects in order using multiline regex
-        const pageMatches = [...str.matchAll(/(\d+)\s+0\s+obj[\s\S]*?\/Type\s*\/Page\b/g)];
+        // Bounded regex prevents backtracking across large binary streams
+        const pageMatches = [...str.matchAll(/(\d+)\s+0\s+obj\s*<<[\s\S]{0,450}?\/Type\s*\/Page\b/g)];
         const objToPage = {};
         pageMatches.forEach((m, idx) => {
             objToPage[m[1]] = idx + 1;
@@ -2024,19 +2139,31 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
 }
 
 // =========================================================================
-// 1. PDF EXPORT ROUTE (PUPPETEER ENGINE WITH DYNAMIC TWO-PASS MEASUREMENT)
+// 1. PDF EXPORT ROUTE (MEMORY-SAFE TWO-PASS MEASUREMENT & PRINT)
 // =========================================================================
 router.post('/pdf', async (req, res) => {
     try {
         if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
         const { html, project, marginConfig, fontConfig } = buildHtmlDocument(req.body);
 
+        const headerTemplate = `
+                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                    <span>${project.name || 'Humanoid Requirement Specification'} - Requirement Specification</span>
+                    <span>Version ${project.docVersion || 'v1.0'}</span>
+                  </div>
+                `;
+        const footerTemplate = `
+                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-top: 1px solid #cbd5e1; padding-top: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
+                    <span>Confidential &amp; Proprietary</span>
+                    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+                  </div>
+                `;
+
         // Render and print PDF using shared warm browser
         let browser;
         let page = null;
         try {
             browser = await getSharedBrowser();
-            page = await browser.newPage();
         } catch (browserErr) {
             console.warn('Warm browser unavailable, launching fallback instance:', browserErr.message);
             const execPath = getExecutablePath();
@@ -2053,15 +2180,51 @@ router.post('/pdf', async (req, res) => {
                     ...(process.platform === 'linux' ? ['--single-process'] : [])
                 ]
             });
-            page = await browser.newPage();
         }
 
         try {
-            // Save latest export HTML asynchronously (non-blocking)
-            fs.writeFile(path.resolve(__dirname, '../latest_export.html'), html, 'utf8', () => {});
+            if (process.env.NODE_ENV !== 'production') {
+                fs.writeFile(path.resolve(__dirname, '../latest_export.html'), html, 'utf8', () => {});
+            }
 
-            // Fast DOM-ready wait instead of waiting for network idle timeouts
-            await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 25000 });
+            let finalHtml = html;
+
+            // PASS 1: Fast SVG-stubbed outline render to capture exact physical page numbers with minimal RAM
+            try {
+                let lightHtml = buildLightHtmlForPass1(html);
+                const page1 = await browser.newPage();
+                try {
+                    await page1.setContent(lightHtml, { waitUntil: 'domcontentloaded', timeout: 25000 });
+                    await page1.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
+                    let pass1Buffer = await page1.pdf({
+                        preferCSSPageSize: true,
+                        format: 'A4',
+                        printBackground: false,
+                        outline: true,
+                        margin: marginConfig.pdf,
+                        displayHeaderFooter: true,
+                        headerTemplate,
+                        footerTemplate
+                    });
+                    const exactPageMap = extractPageMapFromPdfBuffer(pass1Buffer);
+                    pass1Buffer = null;
+                    lightHtml = null;
+                    if (Object.keys(exactPageMap.titleToPage).length > 0) {
+                        finalHtml = injectExactPagesIntoHtml(html, exactPageMap);
+                    }
+                } finally {
+                    await page1.close().catch(() => {});
+                    if (global.gc) {
+                        try { global.gc(); } catch (e) {}
+                    }
+                }
+            } catch (p1Err) {
+                console.warn('Pass 1 measurement fallback to calibrated map:', p1Err.message);
+            }
+
+            // PASS 2: Fresh page renders final high-fidelity PDF once with full images and exact TOC numbers
+            page = await browser.newPage();
+            await page.setContent(finalHtml, { waitUntil: 'domcontentloaded', timeout: 30000 });
             await page.evaluate(async () => {
                 const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
                 if (pendingImgs.length > 0) {
@@ -2076,75 +2239,6 @@ router.post('/pdf', async (req, res) => {
                 }
             }).catch(() => {});
 
-            // PASS 1: Fast outline render to extract exact physical page numbers
-            const pass1Buffer = await page.pdf({
-                preferCSSPageSize: true,
-                format: 'A4',
-                outline: true
-            });
-
-            const { titleToPage, sectionNumToPage, tableNumToPage, figureNumToPage } = extractPageMapFromPdfBuffer(pass1Buffer);
-
-            // In-place DOM update with exact physical page numbers for TOC, List of Figures, and List of Tables
-            await page.evaluate(({ exactTitleMap, exactSecMap, exactTableMap, exactFigMap }) => {
-                const clean = t => (t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                const cleanMap = {};
-                Object.entries(exactTitleMap || {}).forEach(([k, v]) => {
-                    cleanMap[clean(k)] = v;
-                });
-
-                document.querySelectorAll('.toc-item').forEach(item => {
-                    const titleEl = item.querySelector('.toc-title');
-                    const pageEl = item.querySelector('.toc-page');
-                    if (titleEl && pageEl) {
-                        const raw = titleEl.textContent.trim();
-                        const cln = clean(raw);
-                        if (cleanMap[cln]) {
-                            pageEl.textContent = String(cleanMap[cln]);
-                            return;
-                        }
-                        const secMatch = raw.match(/^([\d.]+)/);
-                        if (secMatch) {
-                            const secId = secMatch[1].replace(/\.$/, '');
-                            if (exactSecMap && exactSecMap[secId]) {
-                                pageEl.textContent = String(exactSecMap[secId]);
-                                return;
-                            }
-                        }
-                        const tblMatch = raw.match(/Table\s+([\d.]+)/i);
-                        if (tblMatch && exactTableMap && exactTableMap[tblMatch[1]]) {
-                            pageEl.textContent = String(exactTableMap[tblMatch[1]]);
-                            return;
-                        }
-                        const figMatch = raw.match(/Figure\s+([\d.]+)/i);
-                        if (figMatch && exactFigMap && exactFigMap[figMatch[1]]) {
-                            pageEl.textContent = String(exactFigMap[figMatch[1]]);
-                            return;
-                        }
-                    }
-                });
-
-                // Update List of Figures & Tables entries
-                document.querySelectorAll('.fig-tab-list-item, .lot-item, .lof-item').forEach(item => {
-                    const titleEl = item.querySelector('.caption, .title') || item;
-                    const pageEl = item.querySelector('.page-num, .toc-page');
-                    if (titleEl && pageEl) {
-                        const raw = titleEl.textContent.trim();
-                        const tblMatch = raw.match(/Table\s+([\d.]+)/i);
-                        if (tblMatch && exactTableMap && exactTableMap[tblMatch[1]]) {
-                            pageEl.textContent = String(exactTableMap[tblMatch[1]]);
-                            return;
-                        }
-                        const figMatch = raw.match(/Figure\s+([\d.]+)/i);
-                        if (figMatch && exactFigMap && exactFigMap[figMatch[1]]) {
-                            pageEl.textContent = String(exactFigMap[figMatch[1]]);
-                            return;
-                        }
-                    }
-                });
-            }, { exactTitleMap: titleToPage, exactSecMap: sectionNumToPage, exactTableMap: tableNumToPage, exactFigMap: figureNumToPage });
-
-            // PASS 2: Final high-fidelity PDF with exact page numbers and running headers/footers
             const pdfBuffer = await page.pdf({
                 preferCSSPageSize: true,
                 format: 'A4',
@@ -2152,18 +2246,8 @@ router.post('/pdf', async (req, res) => {
                 outline: true,
                 margin: marginConfig.pdf,
                 displayHeaderFooter: true,
-                headerTemplate: `
-                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
-                    <span>${project.name || 'Humanoid Requirement Specification'} - Requirement Specification</span>
-                    <span>Version ${project.docVersion || 'v1.0'}</span>
-                  </div>
-                `,
-                footerTemplate: `
-                  <div style="font-size: 8pt; font-family: ${fontConfig.cssFamily}; color: #64748b; width: 100%; border-top: 1px solid #cbd5e1; padding-top: 3px; margin: 0 ${marginConfig.pdf.left}; display: flex; justify-content: space-between;">
-                    <span>Confidential &amp; Proprietary</span>
-                    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-                  </div>
-                `
+                headerTemplate,
+                footerTemplate
             });
 
             res.setHeader('Content-Type', 'application/pdf');
@@ -2238,21 +2322,25 @@ const getImageType = (src, buffer) => {
     return 'png';
 };
 
-// Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists)
-const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
+// Helper: Convert HTML content into docx elements (preserving diagrams, custom tables, paragraphs, lists, and exact bookmarks)
+const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block = null, renumberInfo = null) => {
     const { Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, WidthType, HeadingLevel } = docxLib;
     if (!htmlContent) return [];
     
     const elements = [];
     const $ = cheerio.load(htmlContent);
+    let figIdx = 0;
+    let standaloneImgIdx = 0;
+    let tblIdx = 0;
 
-    $('body').children().each((_, el) => {
+    const processElement = (el) => {
+        if (!el || !el.tagName) return;
         const tagName = el.tagName.toLowerCase();
+        const $el = $(el);
 
         // 1. Figures & Images
         if (tagName === 'figure') {
-            const img = $(el).find('img');
-            const cap = $(el).find('figcaption').text().trim() || $(el).attr('data-caption');
+            const img = $el.find('img').first();
             const src = img.attr('src');
             if (src && src.startsWith('data:image/')) {
                 try {
@@ -2272,27 +2360,25 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
                     console.error('Error processing figure image:', e);
                 }
             }
-            if (cap) {
-                const meta = parseFigureCaption(cap) || {};
-                const figNum = meta.num || 'Figure';
-                const figBm = 'bm_fig_' + figNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                const runs = [new TextRun({ text: cap, italics: true, bold: true, color: "334155" })];
-                elements.push(new Paragraph({
-                    children: createBookmark ? [createBookmark(figBm, runs)] : runs,
-                    spacing: { after: 200 }
-                }));
-            }
+            const meta = extractFigureMetadataCheerio(el, block, figIdx++, $, renumberInfo);
+            const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const capText = `${meta.num}: ${meta.title}`;
+            const runs = [new TextRun({ text: capText, italics: true, bold: true, color: "334155" })];
+            elements.push(new Paragraph({
+                children: createBookmark ? [createBookmark(figBm, runs)] : runs,
+                spacing: { after: 200 }
+            }));
             return;
         }
 
-        // Table captions formatted as divs
-        if (tagName === 'div' && $(el).hasClass('table-caption')) {
-            const capText = $(el).text().trim();
+        // Skip standalone .table-caption elements when a <table> in this block will emit the canonical bookmarked caption
+        if ($el.hasClass('table-caption')) {
+            if ($('table').length > 0) return;
+            const capText = $el.text().trim();
             if (capText) {
-                const meta = parseTableCaption(capText) || {};
-                const tblNum = meta.num || 'Table';
-                const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
-                const runs = [new TextRun({ text: capText, italics: true, bold: true, color: "1E293B" })];
+                const meta = parseTableCaption(capText, `Table ${block?.id || '0'}.1`, 'Specification Table');
+                const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+                const runs = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "1E293B" })];
                 elements.push(new Paragraph({
                     children: createBookmark ? [createBookmark(tblBm, runs)] : runs,
                     spacing: { before: 180, after: 80 }
@@ -2301,10 +2387,10 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
             return;
         }
 
-        // Standalone images
+        // Standalone images (not inside <figure>)
         if (tagName === 'img') {
-            const src = $(el).attr('src');
-            const alt = $(el).attr('alt') || 'Diagram';
+            if ($el.closest('figure').length > 0) return;
+            const src = $el.attr('src');
             if (src && src.startsWith('data:image/')) {
                 try {
                     const b64Data = src.split(',')[1];
@@ -2319,20 +2405,30 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
                         ],
                         spacing: { before: 200, after: 100 }
                     }));
-                    elements.push(new Paragraph({
-                        children: [new TextRun({ text: alt, italics: true })],
-                        spacing: { after: 200 }
-                    }));
                 } catch (e) {}
             }
+            const meta = extractImageMetadataCheerio(el, block, standaloneImgIdx++, $, renumberInfo);
+            const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const runs = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "334155" })];
+            elements.push(new Paragraph({
+                children: createBookmark ? [createBookmark(figBm, runs)] : runs,
+                spacing: { after: 200 }
+            }));
             return;
         }
 
-
-        // 2. Custom Tables
+        // 2. Custom Tables (with canonical bookmarked caption matching List of Tables)
         if (tagName === 'table') {
+            const meta = extractTableMetadataCheerio(el, block, tblIdx++, $, renumberInfo);
+            const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
+            const capRuns = [new TextRun({ text: `${meta.num}: ${meta.title}`, italics: true, bold: true, color: "1E293B" })];
+            elements.push(new Paragraph({
+                children: createBookmark ? [createBookmark(tblBm, capRuns)] : capRuns,
+                spacing: { before: 180, after: 80 }
+            }));
+
             const rows = [];
-            $(el).find('tr').each((_, tr) => {
+            $el.find('tr').each((_, tr) => {
                 const cells = [];
                 $(tr).find('th, td').each((_, cell) => {
                     const isHeader = cell.tagName.toLowerCase() === 'th';
@@ -2402,7 +2498,7 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
 
         // 3. Headings
         if (['h1', 'h2', 'h3', 'h4'].includes(tagName)) {
-            const text = $(el).text().trim();
+            const text = $el.text().trim();
             if (text) {
                 const hLevel = tagName === 'h1' ? HeadingLevel.HEADING_1 :
                                tagName === 'h2' ? HeadingLevel.HEADING_2 :
@@ -2416,7 +2512,7 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
         if (tagName === 'ul' || tagName === 'ol') {
             const isOrdered = tagName === 'ol';
             let itemIdx = 1;
-            $(el).children('li').each((_, li) => {
+            $el.children('li').each((_, li) => {
                 const $li = $(li);
                 const $clone = $li.clone();
                 $clone.children('ul, ol').remove();
@@ -2452,12 +2548,24 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null) => {
             return;
         }
 
+        // Wrapper containers holding nested figures, images, tables, or child blocks
+        if ($el.find('figure, img, table, ul, ol, h1, h2, h3, h4, p, div').length > 0) {
+            const directText = $el.clone().children().remove().end().text().trim();
+            if (directText) {
+                elements.push(new Paragraph({ text: directText, spacing: { after: 100 } }));
+            }
+            $el.children().each((_, child) => processElement(child));
+            return;
+        }
+
         // Default paragraph
-        const text = $(el).text().trim();
+        const text = $el.text().trim();
         if (text) {
             elements.push(new Paragraph({ text, spacing: { after: 120 } }));
         }
-    });
+    };
+
+    $('body').children().each((_, el) => processElement(el));
 
     return elements;
 };
@@ -2566,7 +2674,7 @@ router.post('/docx', async (req, res) => {
         const pageMap = (clientMap && Object.keys(clientMap).length > 0)
             ? { ...calculatedMap, ...clientMap }
             : calculatedMap;
-        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap, sectionOrder);
 
         // Group into sections: prelimChildren (Portrait), rtmChildren (Landscape), bodyChildren (Portrait)
         const prelimChildren = [];
@@ -2777,11 +2885,11 @@ router.post('/docx', async (req, res) => {
 
         const docxTocItems = buildTocItems(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, project, tables, rtmData, req.body?.clientPageMap);
 
+        // Omit href from cachedEntries so Word's TOC refresh does not delete body bm_* bookmarks used by PAGEREF
         const tocCachedEntries = docxTocItems.map(item => ({
             title: item.title,
             page: item.page,
-            level: Math.min(Math.max(item.depth || 1, 1), 5),
-            href: item.bookmark
+            level: Math.min(Math.max(item.depth || 1, 1), 5)
         }));
 
         const docxToc = new TableOfContents("Table of Contents", {
@@ -3203,6 +3311,12 @@ router.post('/docx', async (req, res) => {
                 })
             );
 
+            const renumberInfo = {
+                active: !!options?.renumberConsecutively,
+                num: sec.num,
+                defaultNum: sec.defaultNum
+            };
+
             blocks.forEach(block => {
                 let displayBlockId = block.displayNumber || block.id;
                 if (options?.renumberConsecutively && sec.defaultNum && sec.num !== sec.defaultNum) {
@@ -3231,7 +3345,7 @@ router.post('/docx', async (req, res) => {
 
                 // Parse rich content (preserves custom tables, figures, images, and lists!)
                 if (block.content) {
-                    const parsedContent = htmlToDocxElements(block.content, docx, createBookmark);
+                    const parsedContent = htmlToDocxElements(block.content, docx, createBookmark, block, renumberInfo);
                     if (parsedContent.length > 0) {
                         bodyChildren.push(...parsedContent);
                     }
@@ -3372,7 +3486,8 @@ router.post('/docx', async (req, res) => {
                             color: "0F172A",
                         },
                         paragraph: {
-                            spacing: { before: 360, after: 180 }
+                            spacing: { before: 360, after: 180 },
+                            outlineLevel: 0
                         }
                     },
                     heading2: {
@@ -3383,7 +3498,8 @@ router.post('/docx', async (req, res) => {
                             color: "1E293B",
                         },
                         paragraph: {
-                            spacing: { before: 240, after: 120 }
+                            spacing: { before: 240, after: 120 },
+                            outlineLevel: 1
                         }
                     },
                     heading3: {
@@ -3394,7 +3510,8 @@ router.post('/docx', async (req, res) => {
                             color: "334155",
                         },
                         paragraph: {
-                            spacing: { before: 180, after: 100 }
+                            spacing: { before: 180, after: 100 },
+                            outlineLevel: 2
                         }
                     },
                     heading4: {
@@ -3405,7 +3522,8 @@ router.post('/docx', async (req, res) => {
                             color: "475569",
                         },
                         paragraph: {
-                            spacing: { before: 140, after: 80 }
+                            spacing: { before: 140, after: 80 },
+                            outlineLevel: 3
                         }
                     }
                 }

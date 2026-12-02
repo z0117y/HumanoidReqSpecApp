@@ -845,7 +845,7 @@ const buildTocItems = (options, sectionOrder, projectBlocks, complianceList, gui
 };
 
 // Helper to extract Figures and Tables for List of Figures & List of Tables with anchors
-const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}) => {
+const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, glossaryList, acronymsList, rtmData, exportOptions, pageMap = {}, sectionOrder = null) => {
     const figures = [];
     const tables = [];
 
@@ -869,6 +869,13 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
     const sectionKeys = ['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'];
     sectionKeys.forEach(key => {
         if (!exportOptions[key]) return;
+        const secMeta = Array.isArray(sectionOrder) ? sectionOrder.find(s => s.key === key) : null;
+        const renumberInfo = secMeta ? {
+            active: !!exportOptions?.renumberConsecutively,
+            num: secMeta.num,
+            defaultNum: secMeta.defaultNum
+        } : null;
+
         const blocks = pb[key] || 
                        (key === 'BusinessRS' ? pb['Business Requirements'] :
                         key === 'StakeholderRS' ? pb['Stakeholder Requirements'] :
@@ -883,7 +890,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                     if (doc) {
                         const figEls = doc.querySelectorAll('figure');
                         figEls.forEach((fig, idx) => {
-                            const meta = extractFigureMetadata(fig, b, idx);
+                            const meta = extractFigureMetadata(fig, b, idx, renumberInfo);
                             const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                             const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                             figures.push({ 
@@ -901,7 +908,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         let standaloneImgIdx = 0;
                         imgEls.forEach((img) => {
                             if (!img.closest('figure')) {
-                                const meta = extractImageMetadata(img, b, standaloneImgIdx++);
+                                const meta = extractImageMetadata(img, b, standaloneImgIdx++, renumberInfo);
                                 const figSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                                 const figBm = 'bm_fig_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                                 figures.push({ 
@@ -919,7 +926,7 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
                         const tblEls = doc.querySelectorAll('table');
                         tblEls.forEach((tbl, idx) => {
                             foundTbl = true;
-                            const meta = extractTableMetadata(tbl, b, idx);
+                            const meta = extractTableMetadata(tbl, b, idx, renumberInfo);
                             const tblSlug = meta.num.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                             const tblBm = 'bm_tab_' + meta.num.replace(/[^a-zA-Z0-9_]/g, '_');
                             tables.push({ 
@@ -940,7 +947,13 @@ const extractFiguresAndTables = (projectBlocks, complianceList, guidanceList, gl
             // If no table inside content, check standard skeleton
             if (!foundTbl && standardTableSkeletons[b.id]) {
                 const skel = standardTableSkeletons[b.id];
-                const tblNum = skel.tableNum;
+                let tblNum = skel.tableNum;
+                if (renumberInfo?.active && renumberInfo.defaultNum && renumberInfo.num !== renumberInfo.defaultNum) {
+                    const origPrefix = `Table ${renumberInfo.defaultNum}.`;
+                    if (tblNum.startsWith(origPrefix)) {
+                        tblNum = `Table ${renumberInfo.num}.${tblNum.slice(origPrefix.length)}`;
+                    }
+                }
                 const caption = skel.caption || skel.title;
                 const tblSlug = tblNum.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
                 const tblBm = 'bm_tab_' + tblNum.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -1045,7 +1058,7 @@ export const buildHtmlDocument = (data) => {
             });
 
         const pageMap = calculateDocumentPages(options, sectionOrder, projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData);
-        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap);
+        const { figures, tables } = extractFiguresAndTables(projectBlocks, cleanComplianceList, cleanGuidanceList, cleanGlossaryList, cleanAcronymsList, rtmData, options, pageMap, sectionOrder);
 
         // Build HTML template
         let html = `<!DOCTYPE html>
