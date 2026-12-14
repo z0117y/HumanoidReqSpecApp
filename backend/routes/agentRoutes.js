@@ -7,8 +7,16 @@
 const express = require('express');
 const router = express.Router();
 const { scanRequirement, chatCopilot, generateChangelogSummary } = require('../services/requirementsAgent');
-
 const { getFailoverStatus } = require('../services/aiProvider');
+const { requireSupabaseAuth, createRateLimiter } = require('../middleware/security');
+
+const agentRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  label: 'AI Agent'
+});
+
+router.use(requireSupabaseAuth, agentRateLimiter);
 
 // GET /api/agent/status
 router.get('/status', (req, res) => {

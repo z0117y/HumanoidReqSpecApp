@@ -19,12 +19,125 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 -- Enable RLS for Profiles
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
+-- Helper: Check whether auth.uid() shares at least one project with target_user_id
+CREATE OR REPLACE FUNCTION public.shares_project_with(target_user_id uuid)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT auth.uid() = target_user_id
+  OR EXISTS (
+    SELECT 1
+    FROM public.project_members pm1
+    JOIN public.project_members pm2 ON pm1.project_id = pm2.project_id
+    WHERE pm1.user_id = auth.uid()
+      AND pm2.user_id = target_user_id
+  )
+  OR EXISTS (
+    SELECT 1
+    FROM public.projects p
+    LEFT JOIN public.project_members pm ON pm.project_id = p.project_id
+    WHERE (p.created_by = auth.uid() AND pm.user_id = target_user_id)
+       OR (p.created_by = target_user_id AND pm.user_id = auth.uid())
+  );
+$$;
+
 -- Profiles Policies
 DROP POLICY IF EXISTS "Allow public read access to profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Read profiles" ON public.profiles;
 CREATE POLICY "Read profiles" 
     ON public.profiles FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (auth.role() = 'authenticated' AND public.shares_project_with(id));
+
+-- Privacy-preserving profile search RPC (at most 8 matches)
+CREATE OR REPLACE FUNCTION public.search_profiles(search_term text)
+RETURNS TABLE(id uuid, username text, email text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  cleaned text := trim(coalesce(search_term, ''));
+  escaped text;
+BEGIN
+  IF auth.uid() IS NULL OR length(cleaned) < 2 THEN
+    RETURN;
+  END IF;
+
+  escaped := replace(replace(replace(cleaned, '\', '\\'), '%', '\%'), '_', '\_');
+
+  RETURN QUERY
+  SELECT p.id, p.username, p.email
+  FROM public.profiles p
+  WHERE p.email ILIKE ('%' || escaped || '%') ESCAPE '\'
+     OR coalesce(p.username, '') ILIKE ('%' || escaped || '%') ESCAPE '\'
+  ORDER BY
+    CASE
+      WHEN lower(p.email) = lower(cleaned) OR lower(coalesce(p.username, '')) = lower(cleaned) THEN 0
+      WHEN lower(p.email) LIKE lower(escaped) || '%' ESCAPE '\' OR lower(coalesce(p.username, '')) LIKE lower(escaped) || '%' ESCAPE '\' THEN 1
+      ELSE 2
+    END,
+    p.email
+  LIMIT 8;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.search_profiles(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.search_profiles(text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.resolve_profile_ids_by_emails(emails text[])
+RETURNS TABLE(id uuid, email text)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR emails IS NULL OR array_length(emails, 1) IS NULL THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT p.id, p.email
+  FROM public.profiles p
+  WHERE lower(p.email) = ANY (
+    SELECT lower(trim(e)) FROM unnest(emails) AS e WHERE trim(e) <> ''
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.resolve_profile_ids_by_emails(text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.resolve_profile_ids_by_emails(text[]) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.get_email_by_username(uname text)
+RETURNS text
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT email
+  FROM public.profiles
+  WHERE lower(username) = lower(trim(coalesce(uname, '')))
+  LIMIT 1;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_email_by_username(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_email_by_username(text) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.check_email_exists(target_email text)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles
+    WHERE lower(email) = lower(trim(coalesce(target_email, '')))
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.check_email_exists(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.check_email_exists(text) TO anon, authenticated;
 
 DROP POLICY IF EXISTS "Allow users to update their own profile" ON public.profiles;
 CREATE POLICY "Allow users to update their own profile" 
@@ -156,9 +269,43 @@ CREATE POLICY "Update projects"
     USING (
         auth.role() = 'authenticated' AND (
             created_by = auth.uid() OR
-            project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid())
+            project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid() AND role = 'Leader')
         )
     );
+
+CREATE OR REPLACE FUNCTION public.update_project_approvers(p_project_id uuid, p_approvers text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR NOT public.is_project_member(p_project_id) THEN
+    RAISE EXCEPTION 'Permission denied';
+  END IF;
+  UPDATE public.projects SET approvers = p_approvers WHERE project_id = p_project_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_project_approvers(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_project_approvers(uuid, text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.update_project_doc_version(p_project_id uuid, p_doc_version text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR NOT public.is_project_member(p_project_id) THEN
+    RAISE EXCEPTION 'Permission denied';
+  END IF;
+  UPDATE public.projects SET doc_version = p_doc_version WHERE project_id = p_project_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_project_doc_version(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_project_doc_version(uuid, text) TO authenticated;
 
 DROP POLICY IF EXISTS "Delete projects" ON public.projects;
 CREATE POLICY "Delete projects" 
@@ -179,6 +326,8 @@ CREATE TABLE IF NOT EXISTS public.document_sections (
     section_id text NOT NULL, -- e.g. '3.1', '3.6.2'
     title text NOT NULL,
     content text, -- HTML content
+    created_by uuid REFERENCES public.profiles(id) DEFAULT auth.uid(),
+    is_default boolean NOT NULL DEFAULT false,
     created_at timestamptz DEFAULT now(),
     UNIQUE(project_id, section_type, section_id)
 );
@@ -191,9 +340,27 @@ CREATE POLICY "Read document sections"
     USING (public.is_project_member(project_id));
 
 DROP POLICY IF EXISTS "Write document sections" ON public.document_sections;
-CREATE POLICY "Write document sections" 
-    ON public.document_sections FOR ALL 
-    USING (public.is_project_member(project_id));
+DROP POLICY IF EXISTS "Insert document sections" ON public.document_sections;
+CREATE POLICY "Insert document sections"
+    ON public.document_sections FOR INSERT
+    WITH CHECK (public.is_project_member(project_id));
+
+DROP POLICY IF EXISTS "Update document sections" ON public.document_sections;
+CREATE POLICY "Update document sections"
+    ON public.document_sections FOR UPDATE
+    USING (public.is_project_member(project_id))
+    WITH CHECK (public.is_project_member(project_id));
+
+DROP POLICY IF EXISTS "Delete document sections" ON public.document_sections;
+CREATE POLICY "Delete document sections"
+    ON public.document_sections FOR DELETE
+    USING (
+        auth.role() = 'authenticated' AND (
+            project_id IN (SELECT project_id FROM public.projects WHERE created_by = auth.uid())
+            OR project_id IN (SELECT project_id FROM public.project_members WHERE user_id = auth.uid() AND role = 'Leader')
+            OR (is_default = false AND created_by = auth.uid())
+        )
+    );
 
 
 -- 5. Requirements Table
@@ -269,9 +436,10 @@ CREATE POLICY "Allow authenticated users to insert feedback"
     WITH CHECK (auth.role() = 'authenticated');
 
 DROP POLICY IF EXISTS "Allow authenticated users to read feedback" ON public.feedback;
-CREATE POLICY "Allow authenticated users to read feedback" 
+DROP POLICY IF EXISTS "Read own feedback" ON public.feedback;
+CREATE POLICY "Read own feedback" 
     ON public.feedback FOR SELECT 
-    USING (auth.role() = 'authenticated');
+    USING (auth.uid() = user_id);
 
 
 -- ========================================================

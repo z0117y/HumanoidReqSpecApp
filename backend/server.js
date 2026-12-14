@@ -1,11 +1,12 @@
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
+const { buildCorsOptions } = require('./middleware/security');
 
 const app = express();
 
 // Middleware
-app.use(cors());
+app.use(cors(buildCorsOptions()));
 app.use(express.json({ limit: '50mb' }));
 
 // Normalize double slashes in paths (e.g. //api/agent/chat-copilot -> /api/agent/chat-copilot)
@@ -30,6 +31,12 @@ const agentRoutes = require('./routes/agentRoutes');
 // Apply Routes
 app.use('/api/exports', exportRoutes);
 app.use('/api/agent', agentRoutes);
+
+// Return JSON errors (including CORS 403 rejections) cleanly
+app.use((err, req, res, next) => {
+    const status = err.status || 500;
+    res.status(status).json({ error: err.message || 'Internal server error.' });
+});
 
 const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);

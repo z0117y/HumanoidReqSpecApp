@@ -48,13 +48,20 @@ export default function Register() {
     try {
       // 1. Check if email is already registered
       const trimmedEmail = email.trim().toLowerCase();
-      const { data: existingUser } = await supabase
-        .from('profiles')
-        .select('id')
-        .eq('email', trimmedEmail)
-        .maybeSingle();
+      let emailExists = false;
+      const { data: rpcExists, error: rpcExistsErr } = await supabase.rpc('check_email_exists', { target_email: trimmedEmail });
+      if (!rpcExistsErr && typeof rpcExists === 'boolean') {
+        emailExists = rpcExists;
+      } else {
+        const { data: existingUser } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('email', trimmedEmail)
+          .maybeSingle();
+        emailExists = Boolean(existingUser);
+      }
 
-      if (existingUser) {
+      if (emailExists) {
         setError("An account with this email is already registered.");
         return;
       }

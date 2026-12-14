@@ -6,30 +6,29 @@ import { supabase } from '../supabaseClient';
 import { blockTemplates } from '../templateSchema';
 import SignatureModal from '../components/SignatureModal';
 import { getProjectSlug } from '../utils/slugUtils';
+import {
+  formatProfileOption,
+  searchRegisteredProfiles,
+  resolveProfileIdsByEmails,
+  resolveRegisteredTeamMember
+} from '../utils/profileSearch';
 
 export default function CreateProject() {
   const navigate = useNavigate();
   const { user } = useAuth();
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
+  const [teamError, setTeamError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
 
-  useEffect(() => {
-    const fetchUsers = async () => {
-      try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('username, email');
-        if (data) {
-          setRegisteredUsers(data);
-        }
-      } catch (err) {
-        console.error('Error fetching registered users:', err);
-      }
-    };
-    fetchUsers();
-  }, []);
+  const runProfileSearch = (query) => {
+    const cleaned = (query || '').trim();
+    if (cleaned.length < 2) return;
+    searchRegisteredProfiles(cleaned).then(matches => {
+      if (matches.length > 0) setRegisteredUsers(matches);
+    });
+  };
 
   const [basicInfo, setBasicInfo] = useState({
     projectName: '',
@@ -56,10 +55,8 @@ export default function CreateProject() {
   const handleWriterChange = (e) => {
     const val = e.target.value;
     setWriterInput(val);
-    const matchedUser = registeredUsers.find(u => {
-      const formatted = `${u.username || u.email.split('@')[0]} (${u.email})`;
-      return formatted === val;
-    });
+    runProfileSearch(val);
+    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
     if (matchedUser) {
       const name = matchedUser.username || matchedUser.email.split('@')[0];
       if (!writers.includes(name)) setWriters([...writers, name]);
@@ -79,10 +76,8 @@ export default function CreateProject() {
   const handleReviewerChange = (e) => {
     const val = e.target.value;
     setReviewerInput(val);
-    const matchedUser = registeredUsers.find(u => {
-      const formatted = `${u.username || u.email.split('@')[0]} (${u.email})`;
-      return formatted === val;
-    });
+    runProfileSearch(val);
+    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
     if (matchedUser) {
       const name = matchedUser.username || matchedUser.email.split('@')[0];
       if (!reviewers.includes(name)) setReviewers([...reviewers, name]);
@@ -138,10 +133,9 @@ export default function CreateProject() {
   const handleTeamMemberChange = (e) => {
     const val = e.target.value;
     setTeamInput(val);
-    const matchedUser = registeredUsers.find(u => {
-      const formatted = `${u.username || u.email.split('@')[0]} (${u.email})`;
-      return formatted === val;
-    });
+    setTeamError('');
+    runProfileSearch(val);
+    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
     if (matchedUser) {
       const name = matchedUser.username || matchedUser.email.split('@')[0];
       const email = matchedUser.email;
@@ -151,15 +145,17 @@ export default function CreateProject() {
       setTeamInput('');
     }
   };
-  const addTeamMember = (e) => {
+  const addTeamMember = async (e) => {
     if (e.key === 'Enter' && teamInput.trim()) {
       e.preventDefault();
-      const val = teamInput.trim();
-      const parts = val.split(' (');
-      const name = parts[0];
-      const email = parts[1] ? parts[1].replace(')', '') : '';
-      if (!team.some(m => m.email === email || m.name === name)) {
-        setTeam([...team, { name, email, role: teamRole }]);
+      setTeamError('');
+      const { member, error } = await resolveRegisteredTeamMember(teamInput, registeredUsers);
+      if (error || !member) {
+        setTeamError(error || 'Only registered users can be added to Project team.');
+        return;
+      }
+      if (!team.some(m => m.email.toLowerCase() === member.email.toLowerCase())) {
+        setTeam([...team, { ...member, role: teamRole }]);
       }
       setTeamInput('');
     }
@@ -187,9 +183,14 @@ export default function CreateProject() {
       alert("Please select at least one requirement specification type.");
       return;
     }
+    if (teamError || teamInput.trim()) {
+      alert(teamError || `Please press Enter to validate "${teamInput.trim()}" or clear the Project team input before submitting.`);
+      return;
+    }
     if (isSubmittingRef.current || isSubmitting) return;
     isSubmittingRef.current = true;
     setIsSubmitting(true);
+    let createdProjectId = null;
     try {
       const sortedReqTypes = [...selectedReqTypes].sort((a, b) => allReqTypes.indexOf(a) - allReqTypes.indexOf(b));
       
@@ -219,33 +220,25 @@ export default function CreateProject() {
       if (projectError) throw projectError;
       
       const projectId = projectData.project_id;
+      createdProjectId = projectId;
 
       // 2. Insert team members into project_members
       const creatorEntry = { name: user?.name || 'Unknown', email: user?.email || '', role: 'Leader' };
       const teamWithCreator = [creatorEntry, ...team.filter(m => !(m.email === creatorEntry.email && m.name === creatorEntry.name))];
       const emails = teamWithCreator.map(m => m.email).filter(Boolean);
 
-      const { data: profilesData, error: profilesError } = await supabase
-        .from('profiles')
-        .select('id, email')
-        .in('email', emails);
+      const profileMap = await resolveProfileIdsByEmails(emails);
+      const unresolvedMembers = teamWithCreator.filter(m => !m.email || !profileMap[m.email.toLowerCase()]);
+      if (unresolvedMembers.length > 0) {
+        const missingNames = unresolvedMembers.map(m => m.email || m.name).join(', ');
+        throw new Error(`Could not resolve registered user(s): ${missingNames}. Please select registered users only.`);
+      }
 
-      if (profilesError) throw profilesError;
-
-      const profileMap = {};
-      (profilesData || []).forEach(p => {
-        profileMap[p.email.toLowerCase()] = p.id;
-      });
-
-      const membersToInsertRaw = teamWithCreator.map(m => {
-        const userId = profileMap[m.email.toLowerCase()];
-        if (!userId) return null;
-        return {
-          project_id: projectId,
-          user_id: userId,
-          role: m.role
-        };
-      }).filter(Boolean);
+      const membersToInsertRaw = teamWithCreator.map(m => ({
+        project_id: projectId,
+        user_id: profileMap[m.email.toLowerCase()],
+        role: m.role
+      }));
 
       // Deduplicate by user_id to prevent constraint violation
       const seenUserIds = new Set();
@@ -258,7 +251,7 @@ export default function CreateProject() {
       });
 
       if (membersToInsert.length > 0) {
-         const { error: membersError } = await supabase
+        const { error: membersError } = await supabase
           .from('project_members')
           .insert(membersToInsert);
         if (membersError) throw membersError;
@@ -292,15 +285,22 @@ export default function CreateProject() {
             section_type: key,
             section_id: blockId,
             title: b.title,
-            content: b.content || ''
+            content: b.content || '',
+            is_default: true,
+            created_by: user?.id || null
           });
         });
       });
 
       if (sectionsToInsert.length > 0) {
-        const { error: secError } = await supabase
+        let { error: secError } = await supabase
           .from('document_sections')
           .insert(sectionsToInsert);
+        if (secError && (secError.message?.includes('is_default') || secError.message?.includes('created_by'))) {
+          const fallbackSections = sectionsToInsert.map(({ is_default, created_by, ...rest }) => rest);
+          const retry = await supabase.from('document_sections').insert(fallbackSections);
+          secError = retry.error;
+        }
         if (secError) throw secError;
       }
 
@@ -313,6 +313,13 @@ export default function CreateProject() {
         navigate(`/project/${projectId}`);
       }
     } catch (err) {
+      if (createdProjectId) {
+        try {
+          await supabase.from('projects').delete().eq('project_id', createdProjectId);
+        } catch (rollbackErr) {
+          console.error('Rollback cleanup failed for half-created project:', rollbackErr);
+        }
+      }
       console.error('Error creating project:', err);
       alert('Error creating project: ' + err.message);
     } finally {
@@ -506,14 +513,19 @@ export default function CreateProject() {
                 </div>
               ))}
 
-              {/* Add Member Form */}
-              <div className="pt-4 flex items-center space-x-3 bg-gray-50 dark:bg-slate-800 p-4 rounded-xl border border-gray-100 dark:border-slate-700">
-                 <select value={teamRole} onChange={e => setTeamRole(e.target.value)} className="border border-gray-200 dark:border-slate-700 rounded-lg p-2.5 text-sm outline-none bg-white dark:bg-slate-700 font-medium text-gray-700 dark:text-slate-200 shadow-sm">
-                   <option value="Member" className="dark:bg-slate-800">Member</option>
-                   <option value="Leader" className="dark:bg-slate-800">Leader</option>
-                 </select>
-                 <input type="text" list="registered-users" placeholder="Type and enter..." value={teamInput} onChange={handleTeamMemberChange} onKeyDown={addTeamMember} className="flex-1 border border-gray-200 dark:border-slate-700 rounded-lg p-2.5 text-sm outline-none bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-500 shadow-sm" />
-              </div>
+               {/* Add Member Form */}
+               <div className="pt-4 space-y-2">
+                 <div className="flex items-center space-x-3 bg-gray-50 dark:bg-slate-800 p-4 rounded-xl border border-gray-100 dark:border-slate-700">
+                   <select value={teamRole} onChange={e => setTeamRole(e.target.value)} className="border border-gray-200 dark:border-slate-700 rounded-lg p-2.5 text-sm outline-none bg-white dark:bg-slate-700 font-medium text-gray-700 dark:text-slate-200 shadow-sm">
+                     <option value="Member" className="dark:bg-slate-800">Member</option>
+                     <option value="Leader" className="dark:bg-slate-800">Leader</option>
+                   </select>
+                   <input type="text" list="registered-users" placeholder="Search registered username or email and press Enter..." value={teamInput} onChange={handleTeamMemberChange} onKeyDown={addTeamMember} className="flex-1 border border-gray-200 dark:border-slate-700 rounded-lg p-2.5 text-sm outline-none bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500 focus:ring-1 focus:ring-blue-500 shadow-sm" />
+                 </div>
+                 {teamError && (
+                   <p className="text-xs font-medium text-red-600 dark:text-red-400 px-1">{teamError}</p>
+                 )}
+               </div>
             </div>
           </div>
 

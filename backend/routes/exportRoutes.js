@@ -6,6 +6,13 @@ const cheerio = require('cheerio');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { requireSupabaseAuth, createRateLimiter } = require('../middleware/security');
+
+const exportRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 30,
+    label: 'Document Export'
+});
 
 let standardTableSkeletons = {};
 try {
@@ -2228,7 +2235,7 @@ function extractPageMapFromPdfBuffer(pdfBuf) {
 // =========================================================================
 // 1. PDF EXPORT ROUTE (MEMORY-SAFE TWO-PASS MEASUREMENT & PRINT)
 // =========================================================================
-router.post('/pdf', async (req, res) => {
+router.post('/pdf', requireSupabaseAuth, exportRateLimiter, async (req, res) => {
     try {
         if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
         let { html, project, marginConfig, fontConfig } = buildHtmlDocument(req.body);
@@ -2393,7 +2400,7 @@ router.post('/pdf', async (req, res) => {
 // =========================================================================
 // HTML DOCUMENT EXPORT ROUTE (Native Print & Client-side PDF Engine)
 // =========================================================================
-router.post('/html', async (req, res) => {
+router.post('/html', requireSupabaseAuth, exportRateLimiter, async (req, res) => {
     try {
         if (!req.body.project) return res.status(400).json({ error: 'Project data is required.' });
         const { html } = buildHtmlDocument(req.body);
@@ -2697,7 +2704,7 @@ const htmlToDocxElements = (htmlContent, docxLib, createBookmark = null, block =
     return elements;
 };
 
-router.post('/docx', async (req, res) => {
+router.post('/docx', requireSupabaseAuth, exportRateLimiter, async (req, res) => {
     try {
         const { 
             project, 

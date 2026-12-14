@@ -29,6 +29,7 @@ import {
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
+import { getAuthHeaders } from '../utils/authHeaders';
 import { buildHtmlDocument, calculateDocumentPages, getPrintViewportDimensionsMm, paginatePrintDocument } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
@@ -505,12 +506,21 @@ export default function ProjectView() {
       const updatedApproversStr = JSON.stringify(list);
       
       try {
-        const { error } = await supabase
-          .from('projects')
-          .update({ approvers: updatedApproversStr })
-          .eq('project_id', id);
+        let updateErr = null;
+        const { error: rpcError } = await supabase.rpc('update_project_approvers', {
+          p_project_id: id,
+          p_approvers: updatedApproversStr
+        });
+        if (rpcError) {
+          // Fallback for pre-migration DB where RPC is not yet installed
+          const { error } = await supabase
+            .from('projects')
+            .update({ approvers: updatedApproversStr })
+            .eq('project_id', id);
+          updateErr = error;
+        }
 
-        if (error) throw error;
+        if (updateErr) throw updateErr;
 
         // Auto-update dateReviewed and docStatus if applicable
         const allSigned = list.length > 0 && list.every(a => a.signature && a.signature !== 'Pending');
@@ -728,7 +738,9 @@ export default function ProjectView() {
                 section_type: key,
                 section_id: blockId,
                 title: b.title,
-                content: b.content || ''
+                content: b.content || '',
+                is_default: true,
+                created_by: user?.id || null
               };
               sectionsToInsert.push(newSectionObj);
               // Pre-populate in allSections in-memory so UI renders full template without waiting!
@@ -745,6 +757,10 @@ export default function ProjectView() {
             .insert(sectionsToInsert)
             .select()
             .then(({ data, error }) => {
+              if (error && (error.message?.includes('is_default') || error.message?.includes('created_by'))) {
+                const fallbackRows = sectionsToInsert.map(({ is_default, created_by, ...rest }) => rest);
+                return supabase.from('document_sections').insert(fallbackRows).select();
+              }
               if (error) console.debug('Background section seeding note:', error.message);
             })
             .catch(err => console.debug('Background section seeding error:', err));
@@ -801,12 +817,13 @@ export default function ProjectView() {
           const customMeta = loadedCustomSectionsMeta[path] || loadedCustomSectionsMeta[s.section_id];
 
           rebuiltBlocks[s.section_type].push({
+            docSectionUuid: s.doc_section || null,
             id: s.section_id,
             title: s.title,
             content: s.content || '',
             requirements: reqsGrouped[path] || [],
-            createdBy: customMeta?.createdBy || s.created_by || null,
-            createdById: customMeta?.createdById || s.created_by_id || null,
+            createdBy: customMeta?.createdBy || (typeof s.created_by === 'string' && !isUuid(s.created_by) ? s.created_by : null),
+            createdById: (isUuid(s.created_by) ? s.created_by : null) || customMeta?.createdById || s.created_by_id || null,
             createdAt: customMeta?.createdAt || null,
             disabled: !!disInfo?.disabled,
             disabledBy: disInfo?.disabledBy || null,
@@ -1103,8 +1120,17 @@ export default function ProjectView() {
   };
 
   const handleUpdateTabBlocks = async (newBlocks) => {
-    setTabBlocks(newBlocks);
     const key = mapToBlockKey(activeTab);
+    const previousBlocks = projectBlocks[key] || tabBlocks || [];
+    const survivingUuids = new Set(newBlocks.map(b => b.docSectionUuid).filter(Boolean));
+    const removedUuids = previousBlocks
+      .filter(b => b.docSectionUuid && !survivingUuids.has(b.docSectionUuid))
+      .map(b => b.docSectionUuid);
+    const removedSectionIds = previousBlocks
+      .filter(b => !b.docSectionUuid && !newBlocks.some(nb => nb.id === b.id))
+      .map(b => b.id);
+
+    setTabBlocks(newBlocks);
     const newProjectBlocks = { ...projectBlocks, [key]: newBlocks };
     setProjectBlocks(newProjectBlocks);
     updateCachedWorkspace(prev => ({ ...prev, projectBlocks: newProjectBlocks }));
@@ -1152,43 +1178,132 @@ export default function ProjectView() {
     // Save to Supabase asynchronously with live saveStatus notification
     setSaveStatus('saving');
     try {
-      // 1. Delete sections that are no longer in newBlocks (if some were deleted)
-      const currentIds = newBlocks.map(b => b.id);
-      if (currentIds.length === 0) {
-        await supabase
+      // 1. Delete ONLY explicitly removed sections (by doc_section UUID when available so shifted siblings are not deleted)
+      if (removedUuids.length > 0) {
+        const { error: delUuidErr } = await supabase
           .from('document_sections')
           .delete()
           .eq('project_id', id)
-          .eq('section_type', key);
-      } else {
-        await supabase
+          .in('doc_section', removedUuids);
+        if (delUuidErr) throw delUuidErr;
+      }
+      if (removedSectionIds.length > 0) {
+        const { error: delIdErr } = await supabase
           .from('document_sections')
           .delete()
           .eq('project_id', id)
           .eq('section_type', key)
-          .not('section_id', 'in', `(${currentIds.join(',')})`);
+          .in('section_id', removedSectionIds);
+        if (delIdErr) throw delIdErr;
       }
 
-      // 2. Save/Upsert current sections
-      const sectionsToUpsert = newBlocks.map(b => ({
-        project_id: id,
-        section_type: key,
-        section_id: b.id,
-        title: b.title,
-        content: b.content || ''
-      }));
+      // 2. Save existing & newly added sections without overwriting existing created_by / is_default ownership
+      const prevByUuid = new Map(
+        previousBlocks.filter(b => b.docSectionUuid).map(b => [b.docSectionUuid, b])
+      );
+      const renamedBlocks = newBlocks.filter(
+        b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id !== b.id
+      );
+
+      // Park renumbered sections on temporary section_ids first so unique (project_id, section_type, section_id) never collides
+      for (const rb of renamedBlocks) {
+        const { error: parkErr } = await supabase
+          .from('document_sections')
+          .update({ section_id: `__tmp_${rb.docSectionUuid}` })
+          .eq('project_id', id)
+          .eq('doc_section', rb.docSectionUuid);
+        if (parkErr) throw parkErr;
+      }
+      for (const rb of renamedBlocks) {
+        const { error: renameErr } = await supabase
+          .from('document_sections')
+          .update({
+            section_id: rb.id,
+            title: rb.title,
+            content: rb.content || ''
+          })
+          .eq('project_id', id)
+          .eq('doc_section', rb.docSectionUuid);
+        if (renameErr) throw renameErr;
+      }
+
+      const existingUnrenamed = newBlocks.filter(
+        b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id === b.id
+      );
+      const newBlocksToSave = newBlocks.filter(b => !b.docSectionUuid);
 
       const dbSectionsMap = {};
-      if (sectionsToUpsert.length > 0) {
-        const { data: upsertedSections, error: secError } = await supabase
+      renamedBlocks.forEach(rb => {
+        dbSectionsMap[rb.id] = rb.docSectionUuid;
+      });
+
+      if (existingUnrenamed.length > 0) {
+        const existingPayload = existingUnrenamed.map(b => ({
+          project_id: id,
+          section_type: key,
+          section_id: b.id,
+          title: b.title,
+          content: b.content || ''
+        }));
+        const { data: upsertedExisting, error: existingErr } = await supabase
           .from('document_sections')
-          .upsert(sectionsToUpsert, { onConflict: 'project_id,section_type,section_id' })
+          .upsert(existingPayload, { onConflict: 'project_id,section_type,section_id' })
           .select('doc_section, section_id');
-        if (secError) throw secError;
-        
-        (upsertedSections || []).forEach(s => {
+        if (existingErr) throw existingErr;
+        (upsertedExisting || []).forEach(s => {
           dbSectionsMap[s.section_id] = s.doc_section;
         });
+      }
+
+      if (newBlocksToSave.length > 0) {
+        const newPayloadWithMeta = newBlocksToSave.map(b => ({
+          project_id: id,
+          section_type: key,
+          section_id: b.id,
+          title: b.title,
+          content: b.content || '',
+          created_by: b.createdById || user?.id || null,
+          is_default: isDefaultSection(activeTab, b.id)
+        }));
+        let { data: upsertedNew, error: newErr } = await supabase
+          .from('document_sections')
+          .upsert(newPayloadWithMeta, { onConflict: 'project_id,section_type,section_id' })
+          .select('doc_section, section_id');
+
+        if (newErr && (String(newErr.message || '').includes('created_by') || String(newErr.message || '').includes('is_default') || newErr.code === 'PGRST204')) {
+          const fallbackPayload = newBlocksToSave.map(b => ({
+            project_id: id,
+            section_type: key,
+            section_id: b.id,
+            title: b.title,
+            content: b.content || ''
+          }));
+          const retry = await supabase
+            .from('document_sections')
+            .upsert(fallbackPayload, { onConflict: 'project_id,section_type,section_id' })
+            .select('doc_section, section_id');
+          upsertedNew = retry.data;
+          newErr = retry.error;
+        }
+        if (newErr) throw newErr;
+        (upsertedNew || []).forEach(s => {
+          dbSectionsMap[s.section_id] = s.doc_section;
+        });
+
+        // Attach newly assigned docSectionUuid back into state so future edits/deletes know exact UUIDs
+        if ((upsertedNew || []).length > 0) {
+          const syncedBlocks = newBlocks.map(b =>
+            !b.docSectionUuid && dbSectionsMap[b.id]
+              ? { ...b, docSectionUuid: dbSectionsMap[b.id] }
+              : b
+          );
+          setTabBlocks(prev => (prev === newBlocks ? syncedBlocks : prev));
+          setProjectBlocks(prev => (prev[key] === newBlocks ? { ...prev, [key]: syncedBlocks } : prev));
+          updateCachedWorkspace(prev => ({
+            ...prev,
+            projectBlocks: { ...(prev.projectBlocks || {}), [key]: syncedBlocks }
+          }));
+        }
       }
 
       // 3. Save requirements: Delete all for this project and key, then insert current
@@ -1341,9 +1456,10 @@ export default function ProjectView() {
             userAbortSignal.addEventListener('abort', onUserAbort, { once: true });
           }
 
+          const exportHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
           const response = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: exportHeaders,
             body: JSON.stringify(payload),
             signal: controller.signal
           });
@@ -1410,7 +1526,6 @@ export default function ProjectView() {
 
       const dims = getPrintViewportDimensionsMm(payload?.marginPreset);
       const printIframe = document.createElement('iframe');
-      printIframe.scrolling = 'no';
       printIframe.style.position = 'fixed';
       printIframe.style.left = '-10000px';
       printIframe.style.top = '0';
@@ -2064,7 +2179,7 @@ export default function ProjectView() {
   const canDeleteSection = (block) => {
     if (!block) return false;
     // Default template sections CANNOT be deleted, only disabled
-    if (isDefaultSection(activeTab, block.id)) return false;
+    if (block.isDefault === true || isDefaultSection(activeTab, block.id)) return false;
     // Project leaders can delete any custom section
     if (isLeader) return true;
     // The author who added the section can delete it
@@ -2806,7 +2921,13 @@ export default function ProjectView() {
     const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
     if (latestVer && id && isUuid(id)) {
       try {
-        await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+        const { error: rpcErr } = await supabase.rpc('update_project_doc_version', {
+          p_project_id: id,
+          p_doc_version: latestVer
+        });
+        if (rpcErr) {
+          await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+        }
         setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
       } catch (err) {
         console.error('Error syncing version to project:', err);
@@ -2830,7 +2951,13 @@ export default function ProjectView() {
       const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
       if (latestVer && id && isUuid(id)) {
         try {
-          await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+          const { error: rpcErr } = await supabase.rpc('update_project_doc_version', {
+            p_project_id: id,
+            p_doc_version: latestVer
+          });
+          if (rpcErr) {
+            await supabase.from('projects').update({ doc_version: latestVer }).eq('project_id', id);
+          }
           setProject(prev => prev ? { ...prev, docVersion: latestVer, doc_version: latestVer } : null);
         } catch (err) {
           console.error('Error syncing version to project on delete:', err);
@@ -2878,9 +3005,10 @@ export default function ProjectView() {
       setIsAIChangeLoading(true);
 
       // Call backend AI endpoint
+      const aiHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${BACKEND_URL}/api/agent/summarize-changes`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: aiHeaders,
         body: JSON.stringify({
           targetVersion: activeVer,
           previousVersion: prevVer,

@@ -164,16 +164,31 @@ export const AuthProvider = ({ children }) => {
 
     // If input is a username (does not contain '@')
     if (!email.includes('@')) {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('email')
-        .eq('username', email)
-        .single();
+      let resolvedEmail = null;
+      try {
+        const { data: rpcEmail, error: rpcErr } = await supabase.rpc('get_email_by_username', { uname: email });
+        if (!rpcErr && rpcEmail) {
+          resolvedEmail = rpcEmail;
+        }
+      } catch (e) {
+        // Fallback below if RPC not yet deployed
+      }
 
-      if (error || !data) {
+      if (!resolvedEmail) {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('email')
+          .eq('username', email)
+          .single();
+        if (!error && data?.email) {
+          resolvedEmail = data.email;
+        }
+      }
+
+      if (!resolvedEmail) {
         throw new Error('Username not found. Please register or check your spelling.');
       }
-      email = data.email;
+      email = resolvedEmail;
     }
 
     const { data, error } = await supabase.auth.signInWithPassword({

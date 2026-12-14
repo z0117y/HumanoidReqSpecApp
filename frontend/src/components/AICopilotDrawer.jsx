@@ -5,6 +5,7 @@ import {
   Trash2, ClipboardList, ExternalLink, ArrowRight, CheckCircle2, FileText, PlusCircle
 } from 'lucide-react';
 import { useAIAudit } from '../context/AIAuditContext';
+import { getAuthHeaders } from '../utils/authHeaders';
 
 const BACKEND_URL = (
   import.meta.env.VITE_BACKEND_URL || 
@@ -323,7 +324,8 @@ export default function AICopilotDrawer({
   // Fetch backend provider status
   const fetchStatus = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/agent/status`);
+      const headers = await getAuthHeaders();
+      const res = await fetch(`${BACKEND_URL}/api/agent/status`, { headers });
       if (res.ok) {
         const data = await res.json();
         setBackendStatus(data);
@@ -387,9 +389,10 @@ export default function AICopilotDrawer({
     setLoading(true);
 
     try {
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${BACKEND_URL}/api/agent/chat-copilot`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           message: textToSend,
           sectionId: activeSectionId,

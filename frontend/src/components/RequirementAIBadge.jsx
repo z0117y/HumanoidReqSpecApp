@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Sparkles, CheckCircle2, AlertTriangle, X } from 'lucide-react';
 import { useAIAudit } from '../context/AIAuditContext';
+import { getAuthHeaders } from '../utils/authHeaders';
 
 const BACKEND_URL = (
   import.meta.env.VITE_BACKEND_URL || 
@@ -85,9 +86,10 @@ export default function RequirementAIBadge({
 
     const timer = setTimeout(async () => {
       try {
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const response = await fetch(`${BACKEND_URL}/api/agent/scan-requirement`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             sectionId,
             sectionTitle,
