@@ -29,7 +29,7 @@ const SECTIONS = [
   }
 ];
 
-export default function TemplateHandbook({ initialSection = 'about' }) {
+export default function TemplateHandbook({ initialSection = 'about', inModal = false }) {
   const [selectedSectionId, setSelectedSectionId] = useState(null);
   const [prevInitialSection, setPrevInitialSection] = useState(initialSection);
 
@@ -41,9 +41,15 @@ export default function TemplateHandbook({ initialSection = 'about' }) {
   const activeSectionId = selectedSectionId || initialSection;
 
   return (
-    <div className="w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 flex flex-col md:flex-row min-h-[780px] overflow-hidden">
+    <div
+      className={
+        inModal
+          ? 'w-full h-full bg-white dark:bg-slate-900 flex flex-col md:flex-row overflow-hidden'
+          : 'w-full bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 flex flex-col md:flex-row min-h-[780px] overflow-hidden'
+      }
+    >
       {/* Sidebar Navigation */}
-      <aside className="w-full md:w-80 border-r border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 p-5 flex flex-col gap-4 shrink-0">
+      <aside className="w-full md:w-80 border-b md:border-b-0 md:border-r border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900 p-5 flex flex-col gap-4 shrink-0 overflow-y-auto max-h-56 md:max-h-none">
         <div>
           <div className="flex items-center gap-2.5 mb-1.5">
             <div className="p-2 bg-blue-600 text-white rounded-xl shadow-xs">
@@ -89,7 +95,13 @@ export default function TemplateHandbook({ initialSection = 'about' }) {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 p-6 md:p-10 overflow-y-auto max-h-[850px] space-y-8 bg-white dark:bg-slate-900">
+      <main
+        className={
+          inModal
+            ? 'flex-1 min-h-0 p-6 md:p-10 overflow-y-auto space-y-8 bg-white dark:bg-slate-900'
+            : 'flex-1 p-6 md:p-10 overflow-y-auto max-h-[850px] space-y-8 bg-white dark:bg-slate-900'
+        }
+      >
         {activeSectionId === 'about' && <AboutContent />}
         {activeSectionId === 'introduction' && <IntroductionContent />}
         {activeSectionId === 'appendixA' && <AppendixAContent />}
@@ -836,16 +848,16 @@ export function TemplateHandbookModal({ isOpen, onClose, initialSection = 'about
   if (!isOpen) return null;
   return createPortal(
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-3 md:p-6 animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-slate-900 rounded-[24px] max-w-6xl w-full max-h-[92vh] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 relative">
+      <div className="bg-white dark:bg-slate-900 rounded-[24px] max-w-6xl w-full h-[90vh] max-h-[860px] shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 relative">
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 z-30 text-slate-400 hover:text-slate-700 dark:hover:text-white p-2 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
+          className="absolute top-4 right-5 z-30 text-slate-400 hover:text-slate-700 dark:hover:text-white p-2 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
           title="Close Handbook"
         >
           <X className="w-5 h-5" />
         </button>
-        <div className="flex-1 overflow-y-auto">
-          <TemplateHandbook initialSection={initialSection} />
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <TemplateHandbook initialSection={initialSection} inModal />
         </div>
       </div>
     </div>,

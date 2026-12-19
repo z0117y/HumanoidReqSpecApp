@@ -7,7 +7,7 @@
  * ============================================================================
  */
 
-import { standardTableSkeletons } from './standardTableSkeletons';
+import { standardTableSkeletons } from './standardTableSkeletons.js';
 
 /**
  * Creates a lightweight snapshot of the current specification state

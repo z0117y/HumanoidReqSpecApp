@@ -17,7 +17,6 @@ export default function EditProject() {
   const { id: routeIdentifier } = useParams();
   const { user } = useAuth();
   const [resolvedId, setResolvedId] = useState(() => extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null));
-  const id = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
   const [teamError, setTeamError] = useState('');
@@ -271,7 +270,7 @@ export default function EditProject() {
             } else {
               throw new Error('Not an array');
             }
-          } catch (e) {
+          } catch {
             const list = projectData.approvers.split(', ').map((str, idx) => {
               const match = str.match(/(.*?)\s*\((.*)\)/);
               if (match) {
@@ -352,7 +351,7 @@ export default function EditProject() {
           try {
             const parsed = JSON.parse(projectData.approvers);
             if (Array.isArray(parsed)) parsedApproversList = parsed;
-          } catch (e) {
+          } catch {
             parsedApproversList = projectData.approvers.split(', ').map((str, idx) => {
               const match = str.match(/(.*?)\s*\((.*)\)/);
               return {
@@ -601,7 +600,7 @@ export default function EditProject() {
 
         let currentMeta = {};
         if (existingMetaRow?.value) {
-          try { currentMeta = JSON.parse(existingMetaRow.value); } catch (e) {}
+          try { currentMeta = JSON.parse(existingMetaRow.value); } catch { /* ignore meta JSON error */ }
         }
         const updatedMeta = {
           ...currentMeta,
@@ -629,7 +628,7 @@ export default function EditProject() {
           allProjects || []
         );
         navigate(`/project/${updatedSlug || targetProjectId}`);
-      } catch (navErr) {
+      } catch {
         navigate(`/project/${targetProjectId}`);
       }
     } catch (err) {

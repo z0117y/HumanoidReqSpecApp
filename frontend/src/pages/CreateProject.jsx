@@ -297,7 +297,13 @@ export default function CreateProject() {
           .from('document_sections')
           .insert(sectionsToInsert);
         if (secError && (secError.message?.includes('is_default') || secError.message?.includes('created_by'))) {
-          const fallbackSections = sectionsToInsert.map(({ is_default, created_by, ...rest }) => rest);
+          const fallbackSections = sectionsToInsert.map(s => ({
+            project_id: s.project_id,
+            section_type: s.section_type,
+            section_id: s.section_id,
+            title: s.title,
+            content: s.content
+          }));
           const retry = await supabase.from('document_sections').insert(fallbackSections);
           secError = retry.error;
         }
@@ -309,7 +315,7 @@ export default function CreateProject() {
         const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
         const slug = getProjectSlug(projectData, allProjects || [projectData]);
         navigate(`/project/${slug || projectId}`);
-      } catch (slugErr) {
+      } catch {
         navigate(`/project/${projectId}`);
       }
     } catch (err) {

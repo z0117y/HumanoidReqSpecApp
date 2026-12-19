@@ -112,7 +112,9 @@ export default function ResetPassword() {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (user?.id) localStorage.removeItem(`auth_profile_${user.id}`);
-      } catch (e) {}
+      } catch {
+        /* ignore localStorage cleanup error */
+      }
 
       // Explicitly sign out to clear the temporary recovery session
       await supabase.auth.signOut();

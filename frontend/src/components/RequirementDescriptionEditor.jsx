@@ -70,7 +70,7 @@ export default function RequirementDescriptionEditor({
           </span>
         );
       });
-    } catch (e) {
+    } catch {
       return <span className="text-transparent">{value}</span>;
     }
   };

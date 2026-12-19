@@ -391,7 +391,7 @@ export default function ProjectView() {
   const [exportMarginPreset, setExportMarginPreset] = useState('normal'); // 'normal' (1.0"), 'narrow' (0.5"), 'moderate', 'wide'
   const [exportFontSize, setExportFontSize] = useState(11); // 10, 11, 12
   const [exportFontFamily, setExportFontFamily] = useState('Calibri'); // 'Calibri', 'Times New Roman', 'Arial', 'Segoe UI', 'Georgia'
-  const [exportSignatureScale, setExportSignatureScale] = useState('large'); // 'normal', 'large', 'xlarge'
+  const [exportSignatureScale] = useState('large'); // 'normal', 'large', 'xlarge'
   const [previewZoomImage, setPreviewZoomImage] = useState(null); // { url, title }
 
   const isLeader = project?.role === 'Project Leader';
@@ -415,10 +415,7 @@ export default function ProjectView() {
     docStatus: 'Draft',
     sectionsChanged: ''
   });
-  const [isDocMetaSaving, setIsDocMetaSaving] = useState(false);
-  const [docMetaSaveSuccess, setDocMetaSaveSuccess] = useState(false);
   const [isReloadingSections, setIsReloadingSections] = useState(false);
-  const [sectionsReloadSuccess, setSectionsReloadSuccess] = useState(false);
   const [isEditingSectionsChanged, setIsEditingSectionsChanged] = useState(false);
 
   // Table 1.2 Document Revision History States
@@ -467,7 +464,7 @@ export default function ProjectView() {
     try {
       const parsed = JSON.parse(approversStr);
       if (Array.isArray(parsed)) return parsed;
-    } catch (e) {
+    } catch {
       return (approversStr || '').split(', ').map((str, idx) => {
         const match = str.match(/(.*?)\s*\((.*)\)/);
         if (match) {
@@ -756,9 +753,15 @@ export default function ProjectView() {
             .from('document_sections')
             .insert(sectionsToInsert)
             .select()
-            .then(({ data, error }) => {
+            .then(({ error }) => {
               if (error && (error.message?.includes('is_default') || error.message?.includes('created_by'))) {
-                const fallbackRows = sectionsToInsert.map(({ is_default, created_by, ...rest }) => rest);
+                const fallbackRows = sectionsToInsert.map(s => ({
+                  project_id: s.project_id,
+                  section_type: s.section_type,
+                  section_id: s.section_id,
+                  title: s.title,
+                  content: s.content
+                }));
                 return supabase.from('document_sections').insert(fallbackRows).select();
               }
               if (error) console.debug('Background section seeding note:', error.message);
@@ -794,17 +797,17 @@ export default function ProjectView() {
           if (item.entry_type === 'Guidance' && item.key === '__DISABLED_SECTIONS__') {
             try {
               loadedDisabledSections = JSON.parse(item.value) || {};
-            } catch (e) {}
+            } catch { /* ignore invalid cache */ }
           }
           if (item.entry_type === 'Guidance' && item.key === '__SECTION_STATUS__') {
             try {
               loadedSectionStatus = JSON.parse(item.value) || {};
-            } catch (e) {}
+            } catch { /* ignore invalid cache */ }
           }
           if (item.entry_type === 'Guidance' && item.key === '__CUSTOM_SECTIONS_META__') {
             try {
               loadedCustomSectionsMeta = JSON.parse(item.value) || {};
-            } catch (e) {}
+            } catch { /* ignore invalid cache */ }
           }
         });
 
@@ -853,7 +856,7 @@ export default function ProjectView() {
           if (cachedComments) {
             loadedReqComments = JSON.parse(cachedComments) || {};
           }
-        } catch (e) {}
+        } catch { /* ignore invalid cache */ }
 
         (dbSetup || []).forEach(item => {
           if (item.key && item.key.startsWith('__')) {
@@ -861,22 +864,22 @@ export default function ProjectView() {
               try {
                 const parsed = JSON.parse(item.value);
                 if (Array.isArray(parsed)) revHistoryList.push(...parsed);
-              } catch (e) {}
+              } catch { /* ignore invalid cache */ }
             } else if (item.key === '__DOC_META__') {
               try {
                 loadedDocMeta = JSON.parse(item.value);
-              } catch (e) {}
+              } catch { /* ignore invalid cache */ }
             } else if (item.key === '__VERSION_SNAPSHOTS__') {
               try {
                 loadedSnapshots = typeof item.value === 'string' ? JSON.parse(item.value) : item.value;
-              } catch (e) {}
+              } catch { /* ignore invalid cache */ }
             } else if (item.key === '__REQ_COMMENTS__') {
               try {
                 const dbComments = typeof item.value === 'string' ? JSON.parse(item.value) : item.value;
                 if (dbComments && typeof dbComments === 'object') {
                   loadedReqComments = { ...loadedReqComments, ...dbComments };
                 }
-              } catch (e) {}
+              } catch { /* ignore invalid cache */ }
             }
             return;
           }
@@ -971,12 +974,12 @@ export default function ProjectView() {
         try {
           if (currentProjectId) sessionStorage.setItem(`project_ws_cache_${currentProjectId}`, JSON.stringify(workspaceBundle));
           if (routeIdentifier) sessionStorage.setItem(`project_ws_cache_${routeIdentifier}`, JSON.stringify(workspaceBundle));
-        } catch (e) {}
+        } catch { /* ignore invalid cache */ }
 
         // Pre-warm export engine in background so Chromium process is hot when user clicks export
         try {
           fetch(`${BACKEND_URL}/api/exports/warmup`).catch(() => {});
-        } catch (e) {}
+        } catch { /* ignore invalid cache */ }
 
       } catch (err) {
         console.error('Error loading project details from database:', err);
@@ -1066,7 +1069,7 @@ export default function ProjectView() {
           setReviewCommentsMap(payload.commentsMap);
           try {
             localStorage.setItem(`project_comments_${id}`, JSON.stringify(payload.commentsMap));
-          } catch (e) {}
+          } catch { /* ignore invalid cache */ }
         }
       })
       .subscribe(async (status) => {
@@ -1116,7 +1119,9 @@ export default function ProjectView() {
         const updated = updater(parsed);
         sessionStorage.setItem(`project_ws_cache_${id}`, JSON.stringify(updated));
       }
-    } catch (e) {}
+    } catch {
+      // Ignore cache serialization errors
+    }
   };
 
   const handleUpdateTabBlocks = async (newBlocks) => {
@@ -1505,7 +1510,7 @@ export default function ProjectView() {
     setPrintingPdf(false);
   };
 
-  const printDocumentDirectly = async (payload, title) => {
+  const printDocumentDirectly = async (payload) => {
     try {
       let html = null;
       // 1. Instant client-side compile (0ms, 100% reliable, zero network dependency)
@@ -1557,7 +1562,7 @@ export default function ProjectView() {
 
           printIframe.contentWindow.focus();
           printIframe.contentWindow.print();
-        } catch (e) {
+        } catch {
           const finalHtml = iframeDoc?.documentElement?.outerHTML || html;
           const printWindow = window.open('', '_blank');
           if (printWindow) {
@@ -1638,7 +1643,6 @@ export default function ProjectView() {
         signatureScale: exportSignatureScale
       };
 
-      let downloaded = false;
       try {
         const response = await fetchExportApi('/api/exports/pdf', payload, 3, controller.signal);
         const blob = await response.blob();
@@ -1650,7 +1654,6 @@ export default function ProjectView() {
         a.click();
         a.remove();
         window.URL.revokeObjectURL(url);
-        downloaded = true;
       } catch (serverErr) {
         if (serverErr.name === 'AbortError' || controller.signal.aborted) {
           console.log('PDF export cancelled by user.');
@@ -1863,7 +1866,7 @@ export default function ProjectView() {
           let match;
           let idx = 1;
           while ((match = figureRegex.exec(b.content)) !== null) {
-            const capText = match[1].replace(/<[^>]*>/g, '').replace(/^Figure\s+[\d\.]+\s*[:\.]?\s*/i, '').trim();
+            const capText = match[1].replace(/<[^>]*>/g, '').replace(/^Figure\s+[\d.]+\s*[:.]?\s*/i, '').trim();
             figures.push({ num: `Figure ${activeSecNum}.${idx}`, title: capText || 'Diagram', section: b.title, sectionId: b.id });
             idx++;
           }
@@ -1879,7 +1882,7 @@ export default function ProjectView() {
             customTables.forEach(tbl => {
               foundCustomTable = true;
               const capEl = tbl.querySelector('caption');
-              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() : '';
               if (!capText) {
                 const firstTh = tbl.querySelector('th');
                 capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
@@ -2010,7 +2013,7 @@ export default function ProjectView() {
             let tIdx = 1;
             customTables.forEach(tbl => {
               const capEl = tbl.querySelector('caption');
-              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d\.]+\s*[:\.]?\s*/i, '').trim() : '';
+              let capText = capEl ? capEl.textContent.replace(/^Table\s+[\d.]+\s*[:.]?\s*/i, '').trim() : '';
               if (!capText) {
                 const firstTh = tbl.querySelector('th');
                 capText = firstTh ? firstTh.textContent.trim() : 'Specification Table';
@@ -2124,8 +2127,6 @@ export default function ProjectView() {
         }
       });
     });
-
-    const allReqIds = new Set(allReqs.map(r => r.reqId));
 
     // Full project req IDs (to distinguish truly broken IDs vs modules unselected in export)
     const fullProjectReqIds = new Set();
@@ -2819,19 +2820,6 @@ export default function ProjectView() {
     }
   };
 
-  const formatDateForInput = (d) => {
-    if (!d) return '';
-    const clean = String(d).trim().replace(/\//g, '-');
-    const parts = clean.split('-');
-    if (parts.length === 3) {
-      const y = parts[0];
-      const m = parts[1].padStart(2, '0');
-      const day = parts[2].padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    }
-    return clean;
-  };
-
   const parsedChangedSections = useMemo(() => {
     if (!docMeta?.sectionsChanged || docMeta.sectionsChanged.trim() === '' || docMeta.sectionsChanged.trim().toLowerCase() === 'none') {
       return [];
@@ -3109,10 +3097,6 @@ export default function ProjectView() {
     setGlossaryList(newGlossary);
     saveProjectLists(newGlossary, null, null, null);
   };
-  const addGlossaryRow = () => {
-    const newList = [...glossaryList, { id: Date.now(), term: "", definition: "" }];
-    handleUpdateGlossary(newList);
-  };
   const updateGlossary = (id, field, value) => {
     const newList = glossaryList.map(item => item.id === id ? { ...item, [field]: value } : item);
     handleUpdateGlossary(newList);
@@ -3125,10 +3109,6 @@ export default function ProjectView() {
   const handleUpdateAcronyms = (newAcronyms) => {
     setAcronymsList(newAcronyms);
     saveProjectLists(null, newAcronyms, null, null);
-  };
-  const addAcronymRow = () => {
-    const newList = [...acronymsList, { id: Date.now(), acronym: "", definition: "" }];
-    handleUpdateAcronyms(newList);
   };
   const updateAcronym = (id, field, value) => {
     const newList = acronymsList.map(item => item.id === id ? { ...item, [field]: value } : item);
@@ -3143,10 +3123,6 @@ export default function ProjectView() {
     setComplianceList(newCompliance);
     saveProjectLists(null, null, newCompliance, null);
   };
-  const addComplianceRow = () => {
-    const newList = [...complianceList, { id: Date.now(), standardId: "", title: "" }];
-    handleUpdateCompliance(newList);
-  };
   const updateCompliance = (id, field, value) => {
     const newList = complianceList.map(item => item.id === id ? { ...item, [field]: value } : item);
     handleUpdateCompliance(newList);
@@ -3159,10 +3135,6 @@ export default function ProjectView() {
   const handleUpdateGuidance = (newGuidance) => {
     setGuidanceList(newGuidance);
     saveProjectLists(null, null, null, newGuidance);
-  };
-  const addGuidanceRow = () => {
-    const newList = [...guidanceList, { id: Date.now(), guidanceId: "", title: "" }];
-    handleUpdateGuidance(newList);
   };
   const updateGuidance = (id, field, value) => {
     const newList = guidanceList.map(item => item.id === id ? { ...item, [field]: value } : item);
@@ -3283,19 +3255,6 @@ export default function ProjectView() {
 
     setPendingDeleteReq(null);
     setImpactedReqsList([]);
-  };
-
-  // Update a requirement field
-  const handleUpdateRequirement = (sectionId, reqIndex, field, value) => {
-    const blocksCopy = tabBlocks.map(b => {
-      if (b.id === sectionId) {
-        const reqs = [...(b.requirements || [])];
-        reqs[reqIndex] = { ...reqs[reqIndex], [field]: value };
-        return { ...b, requirements: reqs };
-      }
-      return b;
-    });
-    handleUpdateTabBlocks(blocksCopy);
   };
 
   // Update a requirement's linkage and V&V directly from RTM Matrix view
@@ -6401,7 +6360,7 @@ export default function ProjectView() {
                   let revList = [];
                   try {
                     if (project?.revisions) revList = JSON.parse(project.revisions);
-                  } catch (e) {}
+                  } catch { /* ignore invalid cache */ }
                   if (!Array.isArray(revList) || revList.length === 0) {
                     revList = [{
                       version: project?.docVersion || 'v1.0',

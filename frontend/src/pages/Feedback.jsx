@@ -33,7 +33,8 @@ function StarRating({ value, onChange, size = 'md' }) {
 }
 
 // ── Category Row ────────────────────────────────────────────────────
-function CategoryRow({ icon: Icon, label, description, value, onChange }) {
+function CategoryRow({ icon, label, description, value, onChange }) {
+  const Icon = icon;
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-4 border-b border-gray-100 dark:border-slate-800 last:border-0">
       <div className="flex items-start gap-3">

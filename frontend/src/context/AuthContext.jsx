@@ -78,7 +78,9 @@ export const AuthProvider = ({ children }) => {
           try {
             const raw = localStorage.getItem(`auth_profile_${session.user.id}`);
             if (raw) cachedProfile = JSON.parse(raw);
-          } catch (e) {}
+          } catch {
+            /* ignore invalid cached profile */
+          }
 
           const optimisticUser = cachedProfile || {
             id: session.user.id,
@@ -96,7 +98,9 @@ export const AuthProvider = ({ children }) => {
               setUser(freshProfile);
               try {
                 localStorage.setItem(`auth_profile_${session.user.id}`, JSON.stringify(freshProfile));
-              } catch (e) {}
+              } catch {
+            /* ignore invalid cached profile */
+          }
             }
           });
           return;
@@ -126,7 +130,9 @@ export const AuthProvider = ({ children }) => {
           try {
             const raw = localStorage.getItem(`auth_profile_${session.user.id}`);
             if (raw) cachedProfile = JSON.parse(raw);
-          } catch (e) {}
+          } catch {
+            /* ignore invalid cached profile */
+          }
 
           const optimisticUser = cachedProfile || {
             id: session.user.id,
@@ -142,7 +148,9 @@ export const AuthProvider = ({ children }) => {
               setUser(freshProfile);
               try {
                 localStorage.setItem(`auth_profile_${session.user.id}`, JSON.stringify(freshProfile));
-              } catch (e) {}
+              } catch {
+            /* ignore invalid cached profile */
+          }
             }
           });
         } else {
@@ -170,7 +178,7 @@ export const AuthProvider = ({ children }) => {
         if (!rpcErr && rpcEmail) {
           resolvedEmail = rpcEmail;
         }
-      } catch (e) {
+      } catch {
         // Fallback below if RPC not yet deployed
       }
 

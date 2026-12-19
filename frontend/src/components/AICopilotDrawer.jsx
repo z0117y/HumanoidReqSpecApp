@@ -149,66 +149,6 @@ function FormattedChatMessage({ text, isUser }) {
   return <div className="space-y-1 text-xs">{blocks}</div>;
 }
 
-// Convert markdown text to clean HTML for rich-text section narrative editor
-function convertMarkdownToHtml(markdown) {
-  if (!markdown) return '';
-  const lines = markdown.split('\n');
-  const out = [];
-  let inList = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (!line) {
-      if (inList) {
-        out.push('</ul>');
-        inList = false;
-      }
-      continue;
-    }
-
-    // Replace bold, code, and italics
-    line = line
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-      .replace(/`([^`]+)`/g, '<code>$1</code>');
-
-    if (line.startsWith('### ')) {
-      if (inList) { out.push('</ul>'); inList = false; }
-      out.push(`<h3>${line.slice(4)}</h3>`);
-    } else if (line.startsWith('## ')) {
-      if (inList) { out.push('</ul>'); inList = false; }
-      out.push(`<h2>${line.slice(3)}</h2>`);
-    } else if (line.startsWith('# ')) {
-      if (inList) { out.push('</ul>'); inList = false; }
-      out.push(`<h1>${line.slice(2)}</h1>`);
-    } else if (line.match(/^[-*•]\s+/)) {
-      if (!inList) {
-        out.push('<ul>');
-        inList = true;
-      }
-      out.push(`<li>${line.replace(/^[-*•]\s+/, '')}</li>`);
-    } else if (line.match(/^\d+[.)]\s+/)) {
-      if (!inList) {
-        out.push('<ol>');
-        inList = true;
-      }
-      out.push(`<li>${line.replace(/^\d+[.)]\s+/, '')}</li>`);
-    } else {
-      if (inList) {
-        out.push('</ul>');
-        inList = false;
-      }
-      out.push(`<p>${line}</p>`);
-    }
-  }
-
-  if (inList) {
-    out.push('</ul>');
-  }
-
-  return out.join('\n');
-}
-
 export default function AICopilotDrawer({
   isOpen,
   onClose,
@@ -220,15 +160,12 @@ export default function AICopilotDrawer({
   currentRequirements = [],
   onNavigateToSection,
   onApplyFix,
-  onApplySectionContent,
-  onInsertRequirement,
   initialTab = 'chat'
 }) {
   const { getProjectIssues, removeAuditResult, clearProjectAudits, syncAuditsWithBlocks } = useAIAudit();
   const storageKey = `robospec_chat_${projectId || 'default'}`;
 
   const [activeTab, setActiveTab] = useState(initialTab); // 'chat' | 'issues'
-  const [appliedMessageId, setAppliedMessageId] = useState(null);
   const [backendStatus, setBackendStatus] = useState(null);
 
   // Auto-sync / clean stale audits whenever drawer opens or projectBlocks updates
@@ -272,14 +209,6 @@ export default function AICopilotDrawer({
 
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
-  const [copiedId, setCopiedId] = useState(null);
-
-  const handleCopyMessage = (id, text) => {
-    if (!text) return;
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
 
   const messagesEndRef = useRef(null);
   const promptScrollRef = useRef(null);
@@ -429,16 +358,6 @@ export default function AICopilotDrawer({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleApplyNarrative = (msg) => {
-    if (!onApplySectionContent || !msg?.text) return;
-    const cleanHtml = convertMarkdownToHtml(msg.text);
-    onApplySectionContent(cleanHtml);
-    setAppliedMessageId(msg.id);
-    setTimeout(() => {
-      setAppliedMessageId(null);
-    }, 2500);
   };
 
   const quickPrompts = [

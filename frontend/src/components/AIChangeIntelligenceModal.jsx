@@ -13,7 +13,6 @@ export default function AIChangeIntelligenceModal({
   isOpen,
   onClose,
   targetVersion = 'v1.1',
-  previousVersion = 'v1.0',
   diffAnalysis = {},
   aiResult = null,
   isLoading = false,

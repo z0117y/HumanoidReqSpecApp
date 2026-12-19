@@ -2293,10 +2293,6 @@ router.post('/pdf', requireSupabaseAuth, exportRateLimiter, async (req, res) => 
         let page = null;
 
         try {
-            if (process.env.NODE_ENV !== 'production') {
-                fs.writeFile(path.resolve(__dirname, '../latest_export.html'), html, 'utf8', () => {});
-            }
-
             let finalHtml = html;
 
             // PASS 1: Fast SVG-stubbed outline render to capture exact physical page numbers with minimal RAM

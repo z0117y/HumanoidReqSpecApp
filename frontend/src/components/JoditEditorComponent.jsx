@@ -59,7 +59,9 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
                   };
                 }
               }
-            } catch (e) {}
+            } catch {
+              /* ignore selection rect error */
+            }
             if (onTextSelect) onTextSelect(text, coords);
           }
         }

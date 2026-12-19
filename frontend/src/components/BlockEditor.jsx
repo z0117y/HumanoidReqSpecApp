@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import JoditEditorComponent from './JoditEditorComponent';
 import { Info, Plus, Trash2, Image, Upload, X, Table as TableIcon, CheckCircle2, Circle, BookOpen, HelpCircle, Sparkles, Check, Lock, MessageSquare, MessageSquarePlus } from 'lucide-react';
-import { guidelinesDB, getSectionGuideline } from '../utils/guidelines';
+import { getSectionGuideline } from '../utils/guidelines';
 import { useAuth } from '../context/AuthContext';
 import RequirementDescriptionEditor from './RequirementDescriptionEditor';
 import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
@@ -216,7 +216,9 @@ export default function BlockEditor({
               });
             }
           }
-        } catch (e) {}
+        } catch {
+          /* ignore selection range error */
+        }
       }
     };
 
@@ -720,9 +722,6 @@ export default function BlockEditor({
                     {activeBlock.requirements.map((req, idx) => {
                       const parentCandidatesForReq = getParentCandidatesForReq(req);
                       const isBusinessReq = (req?.reqId || '').startsWith('BR_') || (activeTab && activeTab.includes('Business'));
-                      const reqKey = req.reqId || `${activeBlock.id}__req_${idx}`;
-                      const reqComments = (reviewCommentsMap && (reviewCommentsMap[reqKey] || (req.reqId && reviewCommentsMap[req.reqId]))) || [];
-                      const hasOpenComments = reqComments.some(c => !c.resolved);
 
                       return (
                         <tr key={idx} data-req-id={req.reqId} className="hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 transition-colors">

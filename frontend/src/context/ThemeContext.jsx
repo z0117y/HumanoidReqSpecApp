@@ -10,7 +10,7 @@ export const ThemeProvider = ({ children }) => {
       if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
         return 'dark';
       }
-    } catch (e) {
+    } catch {
       // Fallback
     }
     return 'light';
@@ -25,7 +25,9 @@ export const ThemeProvider = ({ children }) => {
     }
     try {
       localStorage.setItem('app-theme', theme);
-    } catch (e) {}
+    } catch {
+      /* ignore storage error */
+    }
   }, [theme]);
 
   const toggleTheme = () => {

@@ -30,17 +30,6 @@ const getCategory = (reqId, sectionId = '', sectionTitle = '') => {
   return 'OTHER';
 };
 
-const getCategoryName = (cat) => {
-  switch (cat) {
-    case 'BR': return 'Business Requirement (BR)';
-    case 'STR': return 'Stakeholder Requirement (UC)';
-    case 'SYR': return 'System Requirement (FR)';
-    case 'HR': return 'Hardware Requirement (HR)';
-    case 'SWR': return 'Software Requirement (SR)';
-    default: return 'Other';
-  }
-};
-
 // Reusable placeholder slot for unlinked or unreachable branches in Flow View
 const EmptyTraceSlot = ({ label = 'No linked requirement', hint = 'Unconnected path' }) => (
   <div className="h-full min-h-[90px] w-full border border-dashed border-slate-300 dark:border-slate-700 rounded-xl flex flex-col items-center justify-center p-3 text-center bg-slate-50/80 dark:bg-slate-800/40">

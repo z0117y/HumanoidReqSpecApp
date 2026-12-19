@@ -39,7 +39,7 @@ export function extractUuid(str) {
  * Example: "humanoid-tourist-guide--ca8f82ef-ffa2-4be0-99b6-a8f5d268fde9"
  * This guarantees 100% uniqueness, 0ms direct DB indexed lookup, and human-readable URLs.
  */
-export function getProjectSlug(project, allProjects = []) {
+export function getProjectSlug(project) {
   if (!project) return '';
   const base = toSlug(project.project_name || project.name) || 'project';
   const currentId = project.project_id || project._id || '';
