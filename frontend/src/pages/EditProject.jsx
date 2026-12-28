@@ -2,20 +2,26 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { User, Save, X, AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useDialog } from '../context/DialogContext';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
+import AuthorshipField from '../components/AuthorshipField';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 import {
   formatProfileOption,
   searchRegisteredProfiles,
   resolveProfileIdsByEmails,
-  resolveRegisteredTeamMember
+  resolveRegisteredTeamMember,
+  parseAuthorshipEntries,
+  verifyAuthorshipEntries,
+  serializeAuthorshipNames
 } from '../utils/profileSearch';
 
 export default function EditProject() {
   const navigate = useNavigate();
   const { id: routeIdentifier } = useParams();
   const { user } = useAuth();
+  const { showAlert, showError, showConfirm } = useDialog();
   const [resolvedId, setResolvedId] = useState(() => extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null));
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
@@ -42,65 +48,33 @@ export default function EditProject() {
   });
   const [keywords, setKeywords] = useState([]);
   const [keywordInput, setKeywordInput] = useState('');
+  const commitPendingKeyword = () => {
+    const val = keywordInput.trim();
+    if (!val) return keywords;
+    const next = keywords.includes(val) ? keywords : [...keywords, val];
+    if (next !== keywords) setKeywords(next);
+    setKeywordInput('');
+    return next;
+  };
   const addKeyword = (e) => {
-    if (e.key === 'Enter' && keywordInput.trim()) {
+    if ((e.key === 'Enter' || e.key === ',') && keywordInput.trim()) {
       e.preventDefault();
-      const val = keywordInput.trim();
-      if (!keywords.includes(val)) {
-        setKeywords([...keywords, val]);
-      }
-      setKeywordInput('');
+      commitPendingKeyword();
     }
   };
   const [status, setStatus] = useState('Draft');
 
   const [docVersion, setDocVersion] = useState('v1.0');
   const [releaseDate, setReleaseDate] = useState('');
+  const [projectCreatedDate, setProjectCreatedDate] = useState('');
   const [dateWritten, setDateWritten] = useState('');
   const [dateReviewed, setDateReviewed] = useState('');
 
-  // Dynamic Authorship Arrays
+  // Dynamic Authorship Arrays ({ name, verified, email })
   const [writers, setWriters] = useState([]);
-  const [writerInput, setWriterInput] = useState('');
-  const handleWriterChange = (e) => {
-    const val = e.target.value;
-    setWriterInput(val);
-    runProfileSearch(val);
-    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
-    if (matchedUser) {
-      const name = matchedUser.username || matchedUser.email.split('@')[0];
-      if (!writers.includes(name)) setWriters([...writers, name]);
-      setWriterInput('');
-    }
-  };
-  const addWriter = (e) => {
-    if (e.key === 'Enter' && writerInput.trim()) {
-      e.preventDefault();
-      if (!writers.includes(writerInput.trim())) setWriters([...writers, writerInput.trim()]);
-      setWriterInput('');
-    }
-  };
-
   const [reviewers, setReviewers] = useState([]);
-  const [reviewerInput, setReviewerInput] = useState('');
-  const handleReviewerChange = (e) => {
-    const val = e.target.value;
-    setReviewerInput(val);
-    runProfileSearch(val);
-    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
-    if (matchedUser) {
-      const name = matchedUser.username || matchedUser.email.split('@')[0];
-      if (!reviewers.includes(name)) setReviewers([...reviewers, name]);
-      setReviewerInput('');
-    }
-  };
-  const addReviewer = (e) => {
-    if (e.key === 'Enter' && reviewerInput.trim()) {
-      e.preventDefault();
-      if (!reviewers.includes(reviewerInput.trim())) setReviewers([...reviewers, reviewerInput.trim()]);
-      setReviewerInput('');
-    }
-  };
+  const writerFieldRef = useRef(null);
+  const reviewerFieldRef = useRef(null);
 
   const [approvers, setApprovers] = useState([]);
   const updateApprover = (index, field, value) => {
@@ -229,8 +203,14 @@ export default function EditProject() {
         if (projectData.release_date) {
           setReleaseDate(projectData.release_date);
         }
+        if (projectData.created_at) {
+          setProjectCreatedDate(String(projectData.created_at).split('T')[0]);
+        }
 
-        // Fetch docMeta from document_setup for dateWritten and dateReviewed
+        // Fetch docMeta from document_setup for dates and verified authorship entries
+        let loadedDateWritten = '';
+        let loadedDateReviewed = '';
+        let parsedDocMeta = {};
         try {
           const { data: docMetaRow } = await supabase
             .from('document_setup')
@@ -240,23 +220,28 @@ export default function EditProject() {
             .maybeSingle();
 
           if (docMetaRow?.value) {
-            const parsedMeta = JSON.parse(docMetaRow.value);
-            if (parsedMeta.dateWritten) setDateWritten(parsedMeta.dateWritten.replace(/\//g, '-'));
-            if (parsedMeta.dateReviewed) setDateReviewed(parsedMeta.dateReviewed.replace(/\//g, '-'));
+            parsedDocMeta = JSON.parse(docMetaRow.value) || {};
+            if (parsedDocMeta.dateWritten) {
+              loadedDateWritten = parsedDocMeta.dateWritten.replace(/\//g, '-');
+              setDateWritten(loadedDateWritten);
+            }
+            if (parsedDocMeta.dateReviewed) {
+              loadedDateReviewed = parsedDocMeta.dateReviewed.replace(/\//g, '-');
+              setDateReviewed(loadedDateReviewed);
+            }
           }
         } catch (e) {
           console.debug('Error loading docMeta in EditProject:', e);
         }
-        if (projectData.written_by) {
-          setWriters(projectData.written_by.split(', ').filter(Boolean));
-        } else {
-          setWriters([]);
-        }
-        if (projectData.reviewed_by) {
-          setReviewers(projectData.reviewed_by.split(', ').filter(Boolean));
-        } else {
-          setReviewers([]);
-        }
+        const initialWriterEntries = await verifyAuthorshipEntries(
+          parseAuthorshipEntries(projectData.written_by, parsedDocMeta.writerEntries)
+        );
+        const initialReviewerEntries = await verifyAuthorshipEntries(
+          parseAuthorshipEntries(projectData.reviewed_by, parsedDocMeta.reviewerEntries)
+        );
+        if (isCancelled) return;
+        setWriters(initialWriterEntries);
+        setReviewers(initialReviewerEntries);
         if (projectData.active_req_types) {
           const normalized = projectData.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`);
           setSelectedReqTypes(normalized);
@@ -342,8 +327,8 @@ export default function EditProject() {
 
         // Snapshot initial state to detect "No changes" on save (UAT-12 fix)
         const loadedKeywords = projectData.keywords ? projectData.keywords.split(', ').filter(Boolean) : [];
-        const loadedWriters = projectData.written_by ? projectData.written_by.split(', ').filter(Boolean) : [];
-        const loadedReviewers = projectData.reviewed_by ? projectData.reviewed_by.split(', ').filter(Boolean) : [];
+        const loadedWriters = initialWriterEntries;
+        const loadedReviewers = initialReviewerEntries;
         const loadedReqTypes = projectData.active_req_types ? projectData.active_req_types.map(t => t.endsWith('Specification') ? t : `${t} Specification`) : [];
         
         let parsedApproversList = [];
@@ -375,8 +360,8 @@ export default function EditProject() {
           status: projectData.status || 'Draft',
           docVersion: projectData.doc_version || 'v1.0',
           releaseDate: projectData.release_date || '',
-          dateWritten: dateWritten || '',
-          dateReviewed: dateReviewed || '',
+          dateWritten: loadedDateWritten || '',
+          dateReviewed: loadedDateReviewed || '',
           writers: loadedWriters,
           reviewers: loadedReviewers,
           approvers: parsedApproversList,
@@ -413,8 +398,11 @@ export default function EditProject() {
       (dateWritten || '') === (initialState.dateWritten || '') &&
       (dateReviewed || '') === (initialState.dateReviewed || '') &&
       JSON.stringify(keywords) === JSON.stringify(initialState.keywords) &&
+      !keywordInput.trim() &&
       JSON.stringify(writers) === JSON.stringify(initialState.writers) &&
+      !writerFieldRef.current?.hasPendingInput() &&
       JSON.stringify(reviewers) === JSON.stringify(initialState.reviewers) &&
+      !reviewerFieldRef.current?.hasPendingInput() &&
       JSON.stringify(approvers.filter(a => a.name)) === JSON.stringify(initialState.approvers.filter(a => a.name)) &&
       JSON.stringify([...selectedReqTypes].sort()) === JSON.stringify([...initialState.selectedReqTypes].sort()) &&
       JSON.stringify(team) === JSON.stringify(initialState.team)
@@ -424,15 +412,51 @@ export default function EditProject() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (selectedReqTypes.length === 0) {
-      alert("Please select at least one requirement specification type.");
+      showAlert({
+        type: 'warning',
+        title: 'Specification Type Required',
+        message: 'Please select at least one requirement specification type before saving.',
+      });
+      return;
+    }
+    if (projectCreatedDate && releaseDate && releaseDate < projectCreatedDate) {
+      showAlert({
+        type: 'warning',
+        title: 'Invalid Release Date',
+        message: `Release Date (${releaseDate}) cannot be earlier than the project creation date (${projectCreatedDate}).`,
+      });
+      return;
+    }
+    if (dateWritten && dateReviewed && dateReviewed < dateWritten) {
+      showAlert({
+        type: 'warning',
+        title: 'Invalid Review Date',
+        message: `Date Reviewed (${dateReviewed}) cannot be earlier than Date Written (${dateWritten}).`,
+      });
       return;
     }
     if (teamError || teamInput.trim()) {
-      alert(teamError || `Please press Enter to validate "${teamInput.trim()}" or clear the Project team input before saving.`);
+      showAlert({
+        type: 'warning',
+        title: 'Confirm Project Team Member',
+        message: teamError || `Please press Enter to add "${teamInput.trim()}" as a team member, or clear the Project team input before saving.`,
+      });
       return;
     }
-    if (hasNoChanges()) {
-      alert("No changes detected. Your project details are already up to date.");
+    const finalKeywords = commitPendingKeyword();
+    const finalWriters = (await writerFieldRef.current?.commitPending()) || writers;
+    const finalReviewers = (await reviewerFieldRef.current?.commitPending()) || reviewers;
+    const pendingChanged = (
+      JSON.stringify(finalKeywords) !== JSON.stringify(initialState?.keywords || []) ||
+      JSON.stringify(finalWriters) !== JSON.stringify(initialState?.writers || []) ||
+      JSON.stringify(finalReviewers) !== JSON.stringify(initialState?.reviewers || [])
+    );
+    if (hasNoChanges() && !pendingChanged) {
+      showAlert({
+        type: 'info',
+        title: 'No Changes Made',
+        message: 'No changes were detected. Your project details are already up to date.',
+      });
       return;
     }
     if (isSavingRef.current || isSaving) return;
@@ -442,15 +466,24 @@ export default function EditProject() {
       setUnselectedTypesList(unselected);
       setShowConfirmUnselectModal(true);
     } else {
-      await saveProjectChanges();
+      await saveProjectChanges({ keywords: finalKeywords, writers: finalWriters, reviewers: finalReviewers });
     }
   };
 
-  const saveProjectChanges = async () => {
+  const saveProjectChanges = async (overrides = null) => {
     if (isSavingRef.current || isSaving) return;
+    const effectiveKeywords = Array.isArray(overrides)
+      ? overrides
+      : (overrides?.keywords || commitPendingKeyword());
+    const effectiveWriters = overrides?.writers || (await writerFieldRef.current?.commitPending()) || writers;
+    const effectiveReviewers = overrides?.reviewers || (await reviewerFieldRef.current?.commitPending()) || reviewers;
     const targetProjectId = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
     if (!targetProjectId || !isUuid(targetProjectId)) {
-      alert("Error: Cannot save changes because the project ID could not be resolved. Please reload the page and try again.");
+      showAlert({
+        type: 'error',
+        title: 'Project Not Found',
+        message: 'We could not identify this project to save your changes. Please reload the page and try again.',
+      });
       return;
     }
     isSavingRef.current = true;
@@ -465,11 +498,11 @@ export default function EditProject() {
           humanoid_name: basicInfo.robotName,
           acquirer: basicInfo.acquirer,
           description: basicInfo.description,
-          keywords: keywords.join(', '),
+          keywords: effectiveKeywords.join(', '),
           doc_version: docVersion || 'v1.0',
           release_date: releaseDate || null,
-          written_by: writers.join(', '),
-          reviewed_by: reviewers.join(', '),
+          written_by: serializeAuthorshipNames(effectiveWriters),
+          reviewed_by: serializeAuthorshipNames(effectiveReviewers),
           approvers: JSON.stringify(approvers.filter(a => a.name)),
           active_req_types: sortedReqTypes,
           status: status
@@ -540,7 +573,11 @@ export default function EditProject() {
           console.warn('Could not update project members due to permission constraints:', memberErr);
           // If only member updating had an RLS constraint, warn instead of crashing project info save
           if (memberErr?.message?.includes('violates row-level security policy')) {
-            alert('Note: Project details were saved, but team member changes could not be applied because only the original Project Leader can reassign members.');
+            await showAlert({
+              type: 'warning',
+              title: 'Details Saved With Notice',
+              message: 'Your project details were saved, but team member changes could not be applied because only the original Project Leader can update the team.',
+            });
           } else {
             throw memberErr;
           }
@@ -606,7 +643,9 @@ export default function EditProject() {
           ...currentMeta,
           dateWritten: dateWritten ? dateWritten.replace(/-/g, '/') : (currentMeta.dateWritten || releaseDate || ''),
           dateReviewed: dateReviewed ? dateReviewed.replace(/-/g, '/') : (currentMeta.dateReviewed || ''),
-          docStatus: status === 'Completed' || status === 'Final' ? 'Final' : 'Draft'
+          docStatus: status === 'Completed' || status === 'Final' ? 'Final' : 'Draft',
+          writerEntries: effectiveWriters,
+          reviewerEntries: effectiveReviewers
         };
 
         await supabase.from('document_setup').delete().eq('project_id', targetProjectId).eq('key', '__DOC_META__');
@@ -620,7 +659,11 @@ export default function EditProject() {
         console.warn('Error syncing docMeta in EditProject:', metaErr);
       }
 
-      alert("Project changes saved!");
+      await showAlert({
+        type: 'success',
+        title: 'Changes Saved',
+        message: 'Your project details have been updated.',
+      });
       try {
         const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
         const updatedSlug = getProjectSlug(
@@ -633,7 +676,7 @@ export default function EditProject() {
       }
     } catch (err) {
       console.error('Error updating project:', err);
-      alert('Failed to save project changes: ' + err.message);
+      showError(err, 'Unable to Save Changes', 'We could not save your project changes right now. Please try again.');
     } finally {
       setIsSaving(false);
       isSavingRef.current = false;
@@ -643,10 +686,21 @@ export default function EditProject() {
   const handleDelete = async () => {
     const targetProjectId = resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
     if (!targetProjectId || !isUuid(targetProjectId)) {
-      alert("Error: Cannot delete project because the project ID could not be resolved. Please reload the page and try again.");
+      showAlert({
+        type: 'error',
+        title: 'Project Not Found',
+        message: 'We could not identify this project to delete it. Please reload the page and try again.',
+      });
       return;
     }
-    if (window.confirm('Are you sure you want to delete this project? All associated specification blocks, requirements, and comments will be permanently removed.')) {
+    const confirmed = await showConfirm({
+      title: 'Delete Project Permanently?',
+      message: 'Are you sure you want to delete this project? All specification sections, requirements, and comments will be permanently removed.',
+      confirmText: 'Delete Project',
+      cancelText: 'Cancel',
+      destructive: true,
+    });
+    if (confirmed) {
       try {
         const { error } = await supabase
           .from('projects')
@@ -655,11 +709,15 @@ export default function EditProject() {
 
         if (error) throw error;
 
-        alert("Project deleted.");
+        await showAlert({
+          type: 'success',
+          title: 'Project Deleted',
+          message: 'The project has been removed.',
+        });
         navigate('/');
       } catch (err) {
         console.error('Error deleting project:', err);
-        alert('Failed to delete project: ' + err.message);
+        showError(err, 'Unable to Delete Project', 'We could not delete this project right now. Only the Project Leader can delete it.');
       }
     }
   };
@@ -721,6 +779,7 @@ export default function EditProject() {
                 <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Release Date</label>
                 <input 
                   type="date" 
+                  min={projectCreatedDate || undefined}
                   value={releaseDate} 
                   onChange={e => setReleaseDate(e.target.value)} 
                   className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2.5 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
@@ -733,7 +792,7 @@ export default function EditProject() {
                 value={basicInfo.description} onChange={e => setBasicInfo({...basicInfo, description: e.target.value})} />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Keywords (Press Enter to add)</label>
+              <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Keywords (Press Enter or click Add)</label>
               <div className="w-full border border-gray-200 dark:border-slate-700 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px] focus-within:ring-1 focus-within:ring-blue-500 bg-white dark:bg-slate-800">
                 {keywords.map((keyword, i) => (
                   <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1.5 rounded-full flex items-center text-xs font-medium border border-transparent dark:border-blue-800/40">
@@ -745,9 +804,19 @@ export default function EditProject() {
                   value={keywordInput} 
                   onChange={e => setKeywordInput(e.target.value)} 
                   onKeyDown={addKeyword} 
-                  placeholder="Type and press Enter..." 
+                  onBlur={commitPendingKeyword}
+                  placeholder="Type keyword and press Enter..." 
                   className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" 
                 />
+                {keywordInput.trim() && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => { e.preventDefault(); commitPendingKeyword(); }}
+                    className="px-2.5 py-1 text-xs font-semibold bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 rounded-md hover:bg-blue-100 dark:hover:bg-blue-900 cursor-pointer"
+                  >
+                    + Add
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -760,46 +829,45 @@ export default function EditProject() {
           </div>
           <div className="p-6 bg-white dark:bg-slate-900 space-y-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Written by</label>
-                <div className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px]">
-                  {writers.map((writer, i) => (
-                    <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1 rounded-full flex items-center text-xs border border-transparent dark:border-blue-800/40">
-                      {writer} <X className="w-3 h-3 ml-2 text-blue-400 cursor-pointer hover:text-blue-800 dark:hover:text-blue-200" onClick={() => setWriters(writers.filter((_, idx) => idx !== i))} />
-                    </span>
-                  ))}
-                  <input type="text" list="registered-users" value={writerInput} onChange={handleWriterChange} onKeyDown={addWriter} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
-                </div>
-                <div className="mt-2.5">
-                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Written</label>
-                  <input 
-                    type="date" 
-                    value={dateWritten} 
-                    onChange={e => setDateWritten(e.target.value)} 
-                    className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Reviewed by</label>
-                <div className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px]">
-                  {reviewers.map((reviewer, i) => (
-                    <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1 rounded-full flex items-center text-xs border border-transparent dark:border-blue-800/40">
-                      {reviewer} <X className="w-3 h-3 ml-2 text-blue-400 cursor-pointer hover:text-blue-800 dark:hover:text-blue-200" onClick={() => setReviewers(reviewers.filter((_, idx) => idx !== i))} />
-                    </span>
-                  ))}
-                  <input type="text" list="registered-users" value={reviewerInput} onChange={handleReviewerChange} onKeyDown={addReviewer} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
-                </div>
-                <div className="mt-2.5">
-                  <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Reviewed</label>
-                  <input 
-                    type="date" 
-                    value={dateReviewed} 
-                    onChange={e => setDateReviewed(e.target.value)} 
-                    className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
-                  />
-                </div>
-              </div>
+              <AuthorshipField
+                ref={writerFieldRef}
+                label="Written by"
+                entries={writers}
+                onChangeEntries={setWriters}
+                registeredUsers={registeredUsers}
+                onSearchProfiles={runProfileSearch}
+                extraContent={
+                  <div className="mt-2.5">
+                    <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Written</label>
+                    <input 
+                      type="date" 
+                      value={dateWritten} 
+                      onChange={e => setDateWritten(e.target.value)} 
+                      className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
+                    />
+                  </div>
+                }
+              />
+              <AuthorshipField
+                ref={reviewerFieldRef}
+                label="Reviewed by"
+                entries={reviewers}
+                onChangeEntries={setReviewers}
+                registeredUsers={registeredUsers}
+                onSearchProfiles={runProfileSearch}
+                extraContent={
+                  <div className="mt-2.5">
+                    <label className="block text-[11px] font-semibold text-gray-500 dark:text-slate-400 mb-1">Date Reviewed</label>
+                    <input 
+                      type="date" 
+                      min={dateWritten || undefined}
+                      value={dateReviewed} 
+                      onChange={e => setDateReviewed(e.target.value)} 
+                      className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-slate-100 rounded-lg p-2 text-sm focus:ring-1 focus:ring-blue-500 outline-none cursor-pointer" 
+                    />
+                  </div>
+                }
+              />
             </div>
 
             {/* Approvers Dynamic Rows */}

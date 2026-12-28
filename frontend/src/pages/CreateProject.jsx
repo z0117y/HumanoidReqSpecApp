@@ -2,20 +2,24 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { User, Save, X, Loader2, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useDialog } from '../context/DialogContext';
 import { supabase } from '../supabaseClient';
 import { blockTemplates } from '../templateSchema';
 import SignatureModal from '../components/SignatureModal';
+import AuthorshipField from '../components/AuthorshipField';
 import { getProjectSlug } from '../utils/slugUtils';
 import {
   formatProfileOption,
   searchRegisteredProfiles,
   resolveProfileIdsByEmails,
-  resolveRegisteredTeamMember
+  resolveRegisteredTeamMember,
+  serializeAuthorshipNames
 } from '../utils/profileSearch';
 
 export default function CreateProject() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { showAlert, showError } = useDialog();
   
   const [registeredUsers, setRegisteredUsers] = useState([]);
   const [teamError, setTeamError] = useState('');
@@ -38,59 +42,26 @@ export default function CreateProject() {
   });
   const [keywords, setKeywords] = useState([]);
   const [keywordInput, setKeywordInput] = useState('');
+  const commitPendingKeyword = () => {
+    const val = keywordInput.trim();
+    if (!val) return keywords;
+    const next = keywords.includes(val) ? keywords : [...keywords, val];
+    if (next !== keywords) setKeywords(next);
+    setKeywordInput('');
+    return next;
+  };
   const addKeyword = (e) => {
-    if (e.key === 'Enter' && keywordInput.trim()) {
+    if ((e.key === 'Enter' || e.key === ',') && keywordInput.trim()) {
       e.preventDefault();
-      const val = keywordInput.trim();
-      if (!keywords.includes(val)) {
-        setKeywords([...keywords, val]);
-      }
-      setKeywordInput('');
+      commitPendingKeyword();
     }
   };
 
-  // Dynamic Authorship Arrays
+  // Dynamic Authorship Arrays ({ name, verified, email })
   const [writers, setWriters] = useState([]);
-  const [writerInput, setWriterInput] = useState('');
-  const handleWriterChange = (e) => {
-    const val = e.target.value;
-    setWriterInput(val);
-    runProfileSearch(val);
-    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
-    if (matchedUser) {
-      const name = matchedUser.username || matchedUser.email.split('@')[0];
-      if (!writers.includes(name)) setWriters([...writers, name]);
-      setWriterInput('');
-    }
-  };
-  const addWriter = (e) => {
-    if (e.key === 'Enter' && writerInput.trim()) {
-      e.preventDefault();
-      if (!writers.includes(writerInput.trim())) setWriters([...writers, writerInput.trim()]);
-      setWriterInput('');
-    }
-  };
-
   const [reviewers, setReviewers] = useState([]);
-  const [reviewerInput, setReviewerInput] = useState('');
-  const handleReviewerChange = (e) => {
-    const val = e.target.value;
-    setReviewerInput(val);
-    runProfileSearch(val);
-    const matchedUser = registeredUsers.find(u => formatProfileOption(u) === val);
-    if (matchedUser) {
-      const name = matchedUser.username || matchedUser.email.split('@')[0];
-      if (!reviewers.includes(name)) setReviewers([...reviewers, name]);
-      setReviewerInput('');
-    }
-  };
-  const addReviewer = (e) => {
-    if (e.key === 'Enter' && reviewerInput.trim()) {
-      e.preventDefault();
-      if (!reviewers.includes(reviewerInput.trim())) setReviewers([...reviewers, reviewerInput.trim()]);
-      setReviewerInput('');
-    }
-  };
+  const writerFieldRef = useRef(null);
+  const reviewerFieldRef = useRef(null);
 
   const [approvers, setApprovers] = useState([]);
   const updateApprover = (index, field, value) => {
@@ -121,7 +92,10 @@ export default function CreateProject() {
   useEffect(() => {
     if (user) {
       if (writers.length === 0) {
-        setWriters([user.name || '']);
+        const displayName = user.name || user.email?.split('@')[0] || '';
+        if (displayName) {
+          setWriters([{ name: displayName, verified: true, email: user.email || '' }]);
+        }
       }
       if (team.length === 0) {
         setTeam([{ name: user.name || '', email: user.email || '', role: 'Leader' }]);
@@ -180,11 +154,19 @@ export default function CreateProject() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (selectedReqTypes.length === 0) {
-      alert("Please select at least one requirement specification type.");
+      showAlert({
+        type: 'warning',
+        title: 'Specification Type Required',
+        message: 'Please select at least one requirement specification type before creating the project.',
+      });
       return;
     }
     if (teamError || teamInput.trim()) {
-      alert(teamError || `Please press Enter to validate "${teamInput.trim()}" or clear the Project team input before submitting.`);
+      showAlert({
+        type: 'warning',
+        title: 'Confirm Project Team Member',
+        message: teamError || `Please press Enter to add "${teamInput.trim()}" as a team member, or clear the Project team input before submitting.`,
+      });
       return;
     }
     if (isSubmittingRef.current || isSubmitting) return;
@@ -193,17 +175,20 @@ export default function CreateProject() {
     let createdProjectId = null;
     try {
       const sortedReqTypes = [...selectedReqTypes].sort((a, b) => allReqTypes.indexOf(a) - allReqTypes.indexOf(b));
+      const finalKeywords = commitPendingKeyword();
+      const finalWriters = (await writerFieldRef.current?.commitPending()) || writers;
+      const finalReviewers = (await reviewerFieldRef.current?.commitPending()) || reviewers;
       
       const newProject = {
         project_name: basicInfo.projectName || 'New Project',
         humanoid_name: basicInfo.robotName || 'Unknown Model',
         acquirer: basicInfo.acquirer || '',
         description: basicInfo.description || '',
-        keywords: keywords.join(', '),
+        keywords: finalKeywords.join(', '),
         doc_version: 'v1.0',
         release_date: new Date().toISOString().split('T')[0],
-        written_by: writers.join(', '),
-        reviewed_by: reviewers.join(', '),
+        written_by: serializeAuthorshipNames(finalWriters),
+        reviewed_by: serializeAuthorshipNames(finalReviewers),
         approvers: approvers.filter(a => a.name).map(a => `${a.name} (${a.signature || 'Pending'})`).join(', '),
         active_req_types: sortedReqTypes,
         created_by: user?.id,
@@ -310,7 +295,30 @@ export default function CreateProject() {
         if (secError) throw secError;
       }
 
-      alert("Project created successfully!");
+      // 4. Persist initial document metadata including verified/external authorship badges
+      try {
+        const todaySlash = new Date().toISOString().split('T')[0].replace(/-/g, '/');
+        await supabase.from('document_setup').insert([{
+          project_id: projectId,
+          entry_type: 'Guidance',
+          key: '__DOC_META__',
+          value: JSON.stringify({
+            dateWritten: todaySlash,
+            dateReviewed: '',
+            docStatus: 'Draft',
+            writerEntries: finalWriters,
+            reviewerEntries: finalReviewers,
+          })
+        }]);
+      } catch (metaErr) {
+        console.debug('Optional initial __DOC_META__ save note:', metaErr);
+      }
+
+      await showAlert({
+        type: 'success',
+        title: 'Project Created',
+        message: 'Your new project has been created and is ready to edit.',
+      });
       try {
         const { data: allProjects } = await supabase.from('projects').select('project_id, project_name, humanoid_name');
         const slug = getProjectSlug(projectData, allProjects || [projectData]);
@@ -327,7 +335,7 @@ export default function CreateProject() {
         }
       }
       console.error('Error creating project:', err);
-      alert('Error creating project: ' + err.message);
+      showError(err, 'Unable to Create Project', 'We could not create your project right now. Please check your details and try again.');
     } finally {
       setIsSubmitting(false);
       isSubmittingRef.current = false;
@@ -380,7 +388,7 @@ export default function CreateProject() {
                   value={basicInfo.description} onChange={e => setBasicInfo({...basicInfo, description: e.target.value})} />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Keywords (Press Enter to add)</label>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Keywords (Press Enter or click Add)</label>
                 <div className="w-full border border-gray-200 dark:border-slate-700 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px] focus-within:ring-1 focus-within:ring-blue-500 bg-white dark:bg-slate-800">
                   {keywords.map((keyword, i) => (
                     <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1.5 rounded-full flex items-center text-xs font-medium border border-transparent dark:border-blue-800/40">
@@ -392,9 +400,19 @@ export default function CreateProject() {
                     value={keywordInput} 
                     onChange={e => setKeywordInput(e.target.value)} 
                     onKeyDown={addKeyword} 
-                    placeholder="Type and press Enter..." 
+                    onBlur={commitPendingKeyword}
+                    placeholder="Type keyword and press Enter..." 
                     className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" 
                   />
+                  {keywordInput.trim() && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); commitPendingKeyword(); }}
+                      className="px-2.5 py-1 text-xs font-semibold bg-blue-50 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 rounded-md hover:bg-blue-100 dark:hover:bg-blue-900 cursor-pointer"
+                    >
+                      + Add
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -406,29 +424,23 @@ export default function CreateProject() {
               <h3 className="font-semibold text-gray-800 dark:text-slate-200 text-sm">Authorship & approval</h3>
             </div>
             <div className="p-6 bg-white dark:bg-slate-900 space-y-5">
-              <div className="grid grid-cols-2 gap-6">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Written by</label>
-                  <div className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px]">
-                    {writers.map((writer, i) => (
-                      <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1 rounded-full flex items-center text-xs border border-transparent dark:border-blue-800/40">
-                        {writer} <X className="w-3 h-3 ml-2 text-blue-400 cursor-pointer hover:text-blue-800 dark:hover:text-blue-200" onClick={() => setWriters(writers.filter((_, idx) => idx !== i))} />
-                      </span>
-                    ))}
-                    <input type="text" list="registered-users" value={writerInput} onChange={handleWriterChange} onKeyDown={addWriter} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1">Reviewed by</label>
-                  <div className="w-full border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 rounded-lg p-2 text-sm flex flex-wrap gap-2 items-center min-h-[44px]">
-                    {reviewers.map((reviewer, i) => (
-                      <span key={i} className="bg-[#E8EEFB] dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 px-3 py-1 rounded-full flex items-center text-xs border border-transparent dark:border-blue-800/40">
-                        {reviewer} <X className="w-3 h-3 ml-2 text-blue-400 cursor-pointer hover:text-blue-800 dark:hover:text-blue-200" onClick={() => setReviewers(reviewers.filter((_, idx) => idx !== i))} />
-                      </span>
-                    ))}
-                    <input type="text" list="registered-users" value={reviewerInput} onChange={handleReviewerChange} onKeyDown={addReviewer} placeholder="Type and enter..." className="flex-1 min-w-[150px] outline-none text-sm bg-transparent text-gray-900 dark:text-slate-100 placeholder-gray-400 dark:placeholder-slate-500" />
-                  </div>
-                </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <AuthorshipField
+                  ref={writerFieldRef}
+                  label="Written by"
+                  entries={writers}
+                  onChangeEntries={setWriters}
+                  registeredUsers={registeredUsers}
+                  onSearchProfiles={runProfileSearch}
+                />
+                <AuthorshipField
+                  ref={reviewerFieldRef}
+                  label="Reviewed by"
+                  entries={reviewers}
+                  onChangeEntries={setReviewers}
+                  registeredUsers={registeredUsers}
+                  onSearchProfiles={runProfileSearch}
+                />
               </div>
 
               {/* Approvers Dynamic Rows */}

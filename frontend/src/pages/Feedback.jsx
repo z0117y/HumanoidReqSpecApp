@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Star, Send, CheckCircle2, MessageSquare, Zap, Layout, Layers, Loader2 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { useAuth } from '../context/AuthContext';
+import { useDialog } from '../context/DialogContext';
 
 // ── Reusable Star Rating ────────────────────────────────────────────
 function StarRating({ value, onChange, size = 'md' }) {
@@ -62,6 +63,7 @@ const SENTIMENTS = [
 // ── Main Page ───────────────────────────────────────────────────────
 export default function Feedback() {
   const { user } = useAuth();
+  const { showError } = useDialog();
   const [overall, setOverall]       = useState(0);
   const [usability, setUsability]   = useState(0);
   const [design, setDesign]         = useState(0);
@@ -106,7 +108,7 @@ export default function Feedback() {
       setSubmitted(true);
     } catch (err) {
       console.error('Error submitting feedback:', err);
-      alert('Failed to submit feedback: ' + err.message);
+      showError(err, 'Unable to Submit Feedback', 'We could not send your feedback right now. Please try again in a moment.');
     } finally {
       setIsSubmitting(false);
     }

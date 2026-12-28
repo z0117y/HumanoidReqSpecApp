@@ -31,15 +31,10 @@ export default class ErrorBoundary extends React.Component {
             <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto text-2xl font-bold">
               ⚠
             </div>
-            <h2 className="text-2xl font-bold text-slate-800">Something Went Wrong</h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              An unexpected error occurred while rendering the workspace.
+            <h2 className="text-2xl font-bold text-slate-800 dark:text-white">Something Went Wrong</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              We ran into an unexpected problem displaying this page. Please reload the page or return to the Dashboard and try again.
             </p>
-            {this.state.error && (
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-left font-mono text-xs text-red-600 overflow-x-auto max-h-40">
-                {this.state.error.toString()}
-              </div>
-            )}
             <div className="flex gap-3 justify-center pt-3">
               <button
                 onClick={this.handleHome}

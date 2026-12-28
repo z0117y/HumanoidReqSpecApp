@@ -713,7 +713,7 @@ export default function TraceabilityMatrix({
 
       {/* VIEW 1: Formal SRS Matrix Table (Table 2.1) */}
       {viewMode === 'table' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden flex flex-col p-6 space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-visible flex flex-col p-6 space-y-4">
           {/* Header controls bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
@@ -995,7 +995,7 @@ export default function TraceabilityMatrix({
           </div>
 
           {/* Content Rows */}
-          <div className="flex flex-col divide-y divide-slate-200 dark:divide-slate-800 max-h-[650px] overflow-y-auto hide-scrollbar">
+          <div className="flex flex-col divide-y divide-slate-200 dark:divide-slate-800 max-h-[650px] overflow-y-auto custom-scrollbar">
             {flowBrs.length > 0 ? (
               flowBrs.map(br => {
                 markVisited(br);

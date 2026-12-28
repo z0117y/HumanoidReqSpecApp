@@ -4,6 +4,7 @@ import { FileText, User, LogOut, MessageSquare, Sun, Moon, ChevronDown, Settings
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AIAuditProvider, useAIAudit } from './context/AIAuditContext';
+import { DialogProvider } from './context/DialogContext';
 import Dashboard from './pages/Dashboard';
 import ProjectView from './pages/ProjectView';
 import Login from './pages/Login';
@@ -205,10 +206,11 @@ function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider>
-        <AuthProvider>
-          <AIAuditProvider>
-            <Router>
-              <Routes>
+        <DialogProvider>
+          <AuthProvider>
+            <AIAuditProvider>
+              <Router>
+                <Routes>
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
                 <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -245,11 +247,12 @@ function App() {
                 </ProtectedRoute>
               } />
               <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
+                </Routes>
 
-            </Router>
-          </AIAuditProvider>
-        </AuthProvider>
+              </Router>
+            </AIAuditProvider>
+          </AuthProvider>
+        </DialogProvider>
       </ThemeProvider>
     </ErrorBoundary>
   );

@@ -102,9 +102,6 @@ export async function resolveProjectByIdentifier(identifier, supabaseClient, cur
     const isUserProject = (p) => {
       if (!activeUserId) return false;
       if (p.created_by === activeUserId) return true;
-      if (activeUserEmail && p.written_by && p.written_by.toLowerCase().includes(activeUserEmail.split('@')[0].toLowerCase())) {
-        return true;
-      }
       if (Array.isArray(p.project_members) && p.project_members.some(m => m.user_id === activeUserId)) {
         return true;
       }

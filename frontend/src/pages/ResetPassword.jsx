@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Lock, Eye, EyeOff, CheckCircle, AlertCircle, FileText } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import { toFriendlyError } from '../utils/errorMessages';
 
 const validatePassword = (pwd) => {
   if (pwd.length < 8) return 'Password must be at least 8 characters long.';
@@ -124,7 +125,7 @@ export default function ResetPassword() {
         navigate('/login');
       }, 3000);
     } catch (err) {
-      setError(err.message || 'Failed to update password. Please try again.');
+      setError(toFriendlyError(err, 'Unable to update your password right now. Please request a new reset link and try again.'));
     } finally {
       setIsSubmitting(false);
     }

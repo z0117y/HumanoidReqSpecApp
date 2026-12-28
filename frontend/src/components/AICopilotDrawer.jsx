@@ -5,7 +5,9 @@ import {
   Trash2, ClipboardList, ExternalLink, ArrowRight, CheckCircle2, FileText, PlusCircle
 } from 'lucide-react';
 import { useAIAudit } from '../context/AIAuditContext';
+import { useDialog } from '../context/DialogContext';
 import { getAuthHeaders } from '../utils/authHeaders';
+import { toFriendlyError } from '../utils/errorMessages';
 
 const BACKEND_URL = (
   import.meta.env.VITE_BACKEND_URL || 
@@ -163,6 +165,7 @@ export default function AICopilotDrawer({
   initialTab = 'chat'
 }) {
   const { getProjectIssues, removeAuditResult, clearProjectAudits, syncAuditsWithBlocks } = useAIAudit();
+  const { showConfirm } = useDialog();
   const storageKey = `robospec_chat_${projectId || 'default'}`;
 
   const [activeTab, setActiveTab] = useState(initialTab); // 'chat' | 'issues'
@@ -287,8 +290,15 @@ export default function AICopilotDrawer({
     }
   }, [messages, loading, activeTab]);
 
-  const handleClearHistory = () => {
-    if (window.confirm('Clear conversation history for this project?')) {
+  const handleClearHistory = async () => {
+    const confirmed = await showConfirm({
+      title: 'Clear Chat History',
+      message: 'Are you sure you want to clear the conversation history for this project?',
+      confirmText: 'Clear History',
+      cancelText: 'Cancel',
+      destructive: true,
+    });
+    if (confirmed) {
       localStorage.removeItem(storageKey);
       setMessages([
         {
@@ -346,12 +356,13 @@ export default function AICopilotDrawer({
 
       setMessages(prev => [...prev, assistantMessage]);
     } catch (err) {
+      console.error('Error contacting AI Assistant:', err);
       setMessages(prev => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
           role: 'assistant',
-          text: `⚠️ Error contacting AI Agent: ${err.message}. Please verify backend server is running on ${BACKEND_URL}.`,
+          text: toFriendlyError(err, 'The AI Assistant is temporarily unavailable. Please wait a few seconds and try again.'),
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -625,8 +636,15 @@ export default function AICopilotDrawer({
                 <span>{projectIssues.length} Requirement{projectIssues.length !== 1 ? 's' : ''} Need Review</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm('Clear all flagged audit issues for this project?')) {
+                  onClick={async () => {
+                    const confirmed = await showConfirm({
+                      title: 'Clear Flagged Issues',
+                      message: 'Clear all flagged requirement quality issues for this project?',
+                      confirmText: 'Clear All',
+                      cancelText: 'Cancel',
+                      destructive: true,
+                    });
+                    if (confirmed) {
                       clearProjectAudits(projectId);
                     }
                   }}

@@ -9,6 +9,8 @@ import {
   Sliders, Type, FileDown, Printer, FileCode, Ban, RotateCcw, Pencil, Lock, Sparkles, Bot
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useDialog } from '../context/DialogContext';
+import { toFriendlyError } from '../utils/errorMessages';
 import BlockEditor from '../components/BlockEditor';
 import TraceabilityMatrix from '../components/TraceabilityMatrix';
 import { blockTemplates, isDefaultSection } from '../templateSchema';
@@ -29,6 +31,7 @@ import {
 import AIChangeIntelligenceModal from '../components/AIChangeIntelligenceModal';
 import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
+import { parseAuthorshipEntries, verifyAuthorshipEntries } from '../utils/profileSearch';
 import { getAuthHeaders } from '../utils/authHeaders';
 import { buildHtmlDocument, calculateDocumentPages, getPrintViewportDimensionsMm, paginatePrintDocument } from '../utils/documentHtmlGenerator';
 
@@ -174,6 +177,25 @@ function renumberBlocks(blocks, deletedId) {
 }
 
 
+// Deterministic numeric section ordering ('3.1' -> '3.1.1' -> '3.2' -> ... -> '3.10')
+const compareSectionIds = (a, b) => {
+  const pa = String(a || '').split('.').map(n => parseInt(n, 10));
+  const pb = String(b || '').split('.').map(n => parseInt(n, 10));
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const na = Number.isNaN(pa[i]) ? -1 : pa[i];
+    const nb = Number.isNaN(pb[i]) ? -1 : pb[i];
+    if (na !== nb) return na - nb;
+  }
+  return String(a || '').localeCompare(String(b || ''));
+};
+
+const isBlockDefault = (tab, block) => {
+  if (!block) return false;
+  if (typeof block.isDefault === 'boolean') return block.isDefault;
+  return isDefaultSection(tab, block.id);
+};
+
 // Check which requirements are dependent on this requirement being deleted
 function getDownstreamImpactedRequirements(reqId, projectBlocks) {
   const allReqs = Object.values(projectBlocks || {})
@@ -229,10 +251,48 @@ const getCategoryName = (cat) => {
   }
 };
 
+const renderAuthorshipBadges = (rawStr, entries) => {
+  const list = Array.isArray(entries) && entries.length > 0
+    ? entries
+    : (rawStr || '').split(', ').map(s => s.trim()).filter(Boolean).map(name => ({ name, verified: null }));
+  if (list.length === 0) return '-';
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {list.map((item, idx) => (
+        <span
+          key={`${item.name}-${idx}`}
+          title={
+            item.verified === true
+              ? `Verified registered user${item.email ? ` (${item.email})` : ''}`
+              : item.verified === false
+                ? 'External / self-typed name (not linked to a registered account)'
+                : item.name
+          }
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${
+            item.verified === true
+              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+              : item.verified === false
+                ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <span>{item.name}</span>
+          {item.verified === false && (
+            <span className="text-[9px] font-bold uppercase tracking-wide px-1 rounded bg-amber-100 dark:bg-amber-900/70 text-amber-700 dark:text-amber-300">
+              External
+            </span>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+};
+
 export default function ProjectView() {
   const { id: routeIdentifier } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { showAlert, showError, showConfirm } = useDialog();
   const [resolvedId, setResolvedId] = useState(() => extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null));
   const [project, setProject] = useState(null);
   const id = project?.project_id || resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
@@ -529,10 +589,14 @@ export default function ProjectView() {
         await saveDocMeta(updatedMeta);
 
         setProject(prev => prev ? { ...prev, approvers: updatedApproversStr } : null);
-        alert("Document signed and stamped successfully!");
+        showAlert({
+          type: 'success',
+          title: 'Document Signed',
+          message: 'Your signature and stamp have been saved.',
+        });
       } catch (err) {
         console.error("Error signing document:", err);
-        alert("Failed to save signature: " + err.message);
+        showError(err, 'Unable to Save Signature', 'We could not save your signature right now. Please try again.');
       }
     }
   };
@@ -653,8 +717,7 @@ export default function ProjectView() {
 
         // Determine user role and membership authorization
         const matchedMember = membersData?.find(m => m.user_id === user?.id);
-        const isCreator = (projData.created_by === user?.id) || 
-                          (user?.email && projData.written_by && projData.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));
+        const isCreator = projData.created_by === user?.id;
         const isMember = Boolean(matchedMember);
 
         // Security Guard: Prevent unauthorized users who are neither creator nor assigned members
@@ -704,7 +767,7 @@ export default function ProjectView() {
         const reqsGrouped = {};
 
         let allSections = dbSections ? [...dbSections] : [];
-        allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
+        allSections.sort((a, b) => compareSectionIds(a.section_id, b.section_id));
         const activeReqTypes = projData.active_req_types || [];
         const requiredKeys = activeReqTypes.map(mapToBlockKey);
 
@@ -727,8 +790,14 @@ export default function ProjectView() {
               blockId = targetPrefix + b.id.substring(originalPrefix.length);
             }
 
-            // Check if this specific section ID already exists for this project in the DB
-            const exists = allSections.some(s => s.section_type === key && s.section_id === blockId);
+            // Check by section_id OR shifted template title so inserted custom sections don't trigger duplicate re-seeds
+            const normalizedTemplateTitle = (b.title || '').trim().toLowerCase();
+            const exists = allSections.some(
+              s =>
+                s.section_type === key &&
+                (s.section_id === blockId ||
+                  (normalizedTemplateTitle && (s.title || '').trim().toLowerCase() === normalizedTemplateTitle))
+            );
             if (!exists) {
               const newSectionObj = {
                 project_id: id,
@@ -745,7 +814,7 @@ export default function ProjectView() {
             }
           });
         });
-        allSections.sort((a, b) => a.section_id.localeCompare(b.section_id, undefined, { numeric: true }));
+        allSections.sort((a, b) => compareSectionIds(a.section_id, b.section_id));
 
         // Non-blocking background auto-seeding
         if (sectionsToInsert.length > 0) {
@@ -819,12 +888,19 @@ export default function ProjectView() {
           const statusInfo = loadedSectionStatus[path] || loadedSectionStatus[s.section_id];
           const customMeta = loadedCustomSectionsMeta[path] || loadedCustomSectionsMeta[s.section_id];
 
+          const fallbackIsDefault =
+            isDefaultSection(formatTabName(s.section_type), s.section_id) ||
+            (blockTemplates[s.section_type] || []).some(
+              tb => (tb.title || '').trim().toLowerCase() === (s.title || '').trim().toLowerCase()
+            );
+
           rebuiltBlocks[s.section_type].push({
             docSectionUuid: s.doc_section || null,
             id: s.section_id,
             title: s.title,
             content: s.content || '',
             requirements: reqsGrouped[path] || [],
+            isDefault: typeof s.is_default === 'boolean' ? s.is_default : fallbackIsDefault,
             createdBy: customMeta?.createdBy || (typeof s.created_by === 'string' && !isUuid(s.created_by) ? s.created_by : null),
             createdById: (isUuid(s.created_by) ? s.created_by : null) || customMeta?.createdById || s.created_by_id || null,
             createdAt: customMeta?.createdAt || null,
@@ -945,11 +1021,18 @@ export default function ProjectView() {
           }
         }
 
+        const [verifiedWriters, verifiedReviewers] = await Promise.all([
+          verifyAuthorshipEntries(parseAuthorshipEntries(projData.written_by, loadedDocMeta?.writerEntries)),
+          verifyAuthorshipEntries(parseAuthorshipEntries(projData.reviewed_by, loadedDocMeta?.reviewerEntries))
+        ]);
+
         const finalDocMeta = {
           dateWritten: loadedDocMeta?.dateWritten || projData.release_date || (projData.created_at ? projData.created_at.split('T')[0] : '2025/07/01'),
           dateReviewed: loadedDocMeta?.dateReviewed || latestSignDate || '',
           docStatus: loadedDocMeta?.docStatus || (allSigned ? 'Final' : 'Draft'),
-          sectionsChanged: initialSectionsChanged
+          sectionsChanged: initialSectionsChanged,
+          writerEntries: verifiedWriters,
+          reviewerEntries: verifiedReviewers
         };
 
         const workspaceBundle = {
@@ -984,7 +1067,7 @@ export default function ProjectView() {
       } catch (err) {
         console.error('Error loading project details from database:', err);
         if (!hasLoadedFromCache) {
-          setProjectLoadError(err.message || 'Failed to load project details from database.');
+          setProjectLoadError(toFriendlyError(err, 'We could not load this project right now. Please refresh the page and try again.'));
         }
       } finally {
         setLoadingProject(false);
@@ -1061,7 +1144,11 @@ export default function ProjectView() {
       .on('presence', { event: 'leave' }, syncPresences)
       .on('broadcast', { event: 'section-override' }, ({ payload }) => {
         if (payload?.sectionId === activeSectionId && user.id !== payload?.leaderId) {
-          alert(`Project Leader (${payload.leaderName}) took over editing Section ${payload.sectionId}. Your session is now in read-only mode.`);
+          showAlert({
+            type: 'warning',
+            title: 'Section Taken Over by Project Leader',
+            message: `Project Leader (${payload.leaderName}) is now editing Section ${payload.sectionId}. Your view has switched to read-only mode.`,
+          });
         }
       })
       .on('broadcast', { event: 'comments-updated' }, ({ payload }) => {
@@ -1150,7 +1237,7 @@ export default function ProjectView() {
     let metaChanged = false;
     newBlocks.forEach(b => {
       const path = `${key}:${b.id}`;
-      if (!isDefaultSection(activeTab, b.id)) {
+      if (!isBlockDefault(activeTab, b)) {
         if (b.createdById || b.createdBy) {
           if (!updatedMeta[path] || updatedMeta[path].createdById !== b.createdById || updatedMeta[path].createdBy !== b.createdBy) {
             updatedMeta[path] = {
@@ -1178,6 +1265,46 @@ export default function ProjectView() {
     if (metaChanged) {
       setCustomSectionsMeta(updatedMeta);
       updateCachedWorkspace(prev => ({ ...prev, customSectionsMeta: updatedMeta }));
+    }
+
+    // Carry disabled/done metadata keys along when existing sections shift IDs
+    let shiftedDisabledMap = null;
+    let shiftedStatusMap = null;
+    const prevByUuidForMeta = new Map(
+      previousBlocks.filter(b => b.docSectionUuid).map(b => [b.docSectionUuid, b])
+    );
+    const idShiftPairs = newBlocks
+      .filter(b => b.docSectionUuid && prevByUuidForMeta.get(b.docSectionUuid)?.id && prevByUuidForMeta.get(b.docSectionUuid).id !== b.id)
+      .map(b => [prevByUuidForMeta.get(b.docSectionUuid).id, b.id]);
+    if (idShiftPairs.length > 0) {
+      const remapSetupKeys = (mapObj) => {
+        const nextMap = { ...(mapObj || {}) };
+        let changed = false;
+        const staged = {};
+        idShiftPairs.forEach(([oldId, newId]) => {
+          const oldPath = `${key}:${oldId}`;
+          const newPath = `${key}:${newId}`;
+          if (Object.prototype.hasOwnProperty.call(nextMap, oldPath)) {
+            staged[newPath] = nextMap[oldPath];
+            delete nextMap[oldPath];
+            changed = true;
+          }
+        });
+        Object.assign(nextMap, staged);
+        return { nextMap, changed };
+      };
+      const disRes = remapSetupKeys(disabledSectionsMap);
+      if (disRes.changed) {
+        shiftedDisabledMap = disRes.nextMap;
+        setDisabledSectionsMap(disRes.nextMap);
+        updateCachedWorkspace(prev => ({ ...prev, disabledSectionsMap: disRes.nextMap }));
+      }
+      const statRes = remapSetupKeys(sectionStatusMap);
+      if (statRes.changed) {
+        shiftedStatusMap = statRes.nextMap;
+        setSectionStatusMap(statRes.nextMap);
+        updateCachedWorkspace(prev => ({ ...prev, sectionStatusMap: statRes.nextMap }));
+      }
     }
 
     // Save to Supabase asynchronously with live saveStatus notification
@@ -1210,25 +1337,32 @@ export default function ProjectView() {
         b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id !== b.id
       );
 
-      // Park renumbered sections on temporary section_ids first so unique (project_id, section_type, section_id) never collides
-      for (const rb of renamedBlocks) {
+      // Park & renumber shifted sections in two atomic batch upserts (~20x faster than sequential per-row updates)
+      if (renamedBlocks.length > 0) {
+        const parkPayload = renamedBlocks.map(rb => ({
+          doc_section: rb.docSectionUuid,
+          project_id: id,
+          section_type: key,
+          section_id: `__tmp_${rb.docSectionUuid}`,
+          title: rb.title,
+          content: rb.content || ''
+        }));
         const { error: parkErr } = await supabase
           .from('document_sections')
-          .update({ section_id: `__tmp_${rb.docSectionUuid}` })
-          .eq('project_id', id)
-          .eq('doc_section', rb.docSectionUuid);
+          .upsert(parkPayload, { onConflict: 'doc_section' });
         if (parkErr) throw parkErr;
-      }
-      for (const rb of renamedBlocks) {
+
+        const renamePayload = renamedBlocks.map(rb => ({
+          doc_section: rb.docSectionUuid,
+          project_id: id,
+          section_type: key,
+          section_id: rb.id,
+          title: rb.title,
+          content: rb.content || ''
+        }));
         const { error: renameErr } = await supabase
           .from('document_sections')
-          .update({
-            section_id: rb.id,
-            title: rb.title,
-            content: rb.content || ''
-          })
-          .eq('project_id', id)
-          .eq('doc_section', rb.docSectionUuid);
+          .upsert(renamePayload, { onConflict: 'doc_section' });
         if (renameErr) throw renameErr;
       }
 
@@ -1268,7 +1402,7 @@ export default function ProjectView() {
           title: b.title,
           content: b.content || '',
           created_by: b.createdById || user?.id || null,
-          is_default: isDefaultSection(activeTab, b.id)
+          is_default: isBlockDefault(activeTab, b)
         }));
         let { data: upsertedNew, error: newErr } = await supabase
           .from('document_sections')
@@ -1341,23 +1475,33 @@ export default function ProjectView() {
         if (reqError) throw reqError;
       }
 
-      // Persist custom sections metadata if any section author was modified or removed
-      if (metaChanged) {
+      const persistGuidanceMap = async (setupKey, mapObj) => {
         await supabase
           .from('document_setup')
           .delete()
           .eq('project_id', id)
           .eq('entry_type', 'Guidance')
-          .eq('key', '__CUSTOM_SECTIONS_META__');
+          .eq('key', setupKey);
 
         await supabase
           .from('document_setup')
           .insert([{
             project_id: id,
             entry_type: 'Guidance',
-            key: '__CUSTOM_SECTIONS_META__',
-            value: JSON.stringify(updatedMeta)
+            key: setupKey,
+            value: JSON.stringify(mapObj)
           }]);
+      };
+
+      // Persist custom sections metadata and shifted disabled/status keys
+      if (metaChanged) {
+        await persistGuidanceMap('__CUSTOM_SECTIONS_META__', updatedMeta);
+      }
+      if (shiftedDisabledMap) {
+        await persistGuidanceMap('__DISABLED_SECTIONS__', shiftedDisabledMap);
+      }
+      if (shiftedStatusMap) {
+        await persistGuidanceMap('__SECTION_STATUS__', shiftedStatusMap);
       }
 
       notifySaveSuccess();
@@ -1578,7 +1722,7 @@ export default function ProjectView() {
       }, 300);
     } catch (err) {
       console.error('Print preview error:', err);
-      alert('Unable to generate print preview: ' + err.message);
+      showError(err, 'Print Preview Unavailable', 'We could not prepare the print preview right now. Please try again.');
       setExportModal({ isOpen: false, type: null, title: '', controller: null });
     }
   };
@@ -1660,11 +1804,14 @@ export default function ProjectView() {
           return;
         }
         console.warn('Direct PDF export notice:', serverErr);
-        const isWarmingUp = (serverErr.message || '').includes('503') || (serverErr.message || '').includes('abort');
-        alert(isWarmingUp 
-          ? "The cloud PDF server was warming up from idle sleep. Please click 'Download .pdf' once more (the instance is now warmed up), or use 'Download .docx' / 'Print / Save as PDF'."
-          : "The server PDF export took longer than expected: " + (serverErr.message || "Please try again or use 'Download .docx'.")
-        );
+        const isWarmingUp = (serverErr.message || '').includes('503') || (serverErr.message || '').includes('abort') || (serverErr.message || '').toLowerCase().includes('timeout');
+        showAlert({
+          type: 'warning',
+          title: 'PDF Export Notice',
+          message: isWarmingUp
+            ? "The PDF export service was starting up after being idle. Please click 'Download .pdf' once more, or use 'Download .docx' / 'Print / Save as PDF'."
+            : toFriendlyError(serverErr, "We couldn't generate the PDF right now. Please try again in a moment, or use 'Download .docx' / 'Print / Save as PDF'."),
+        });
       }
     } catch (err) {
       if (err.name === 'AbortError' || controller.signal.aborted) {
@@ -1672,7 +1819,7 @@ export default function ProjectView() {
         return;
       }
       console.error('PDF export error:', err);
-      alert('PDF Export Notice: ' + err.message);
+      showError(err, 'PDF Export Notice', "We couldn't generate the PDF right now. Please try again or use 'Download .docx'.");
     } finally {
       setExportingPdf(false);
       setExportModal({ isOpen: false, type: null, title: '', controller: null });
@@ -1755,7 +1902,11 @@ export default function ProjectView() {
         return;
       }
       console.error(err);
-      alert('DOCX Export: ' + err.message + '\n\nIf the server is waking up, please wait a few seconds and click Export again.');
+      showAlert({
+        type: 'warning',
+        title: 'Word Export Notice',
+        message: toFriendlyError(err, "We couldn't generate the Word document right now. Please wait a few seconds and click Export again."),
+      });
     } finally {
       setExportingDocx(false);
       setExportModal({ isOpen: false, type: null, title: '', controller: null });
@@ -2180,7 +2331,7 @@ export default function ProjectView() {
   const canDeleteSection = (block) => {
     if (!block) return false;
     // Default template sections CANNOT be deleted, only disabled
-    if (block.isDefault === true || isDefaultSection(activeTab, block.id)) return false;
+    if (isBlockDefault(activeTab, block)) return false;
     // Project leaders can delete any custom section
     if (isLeader) return true;
     // The author who added the section can delete it
@@ -2191,13 +2342,21 @@ export default function ProjectView() {
   };
 
   const handleDeleteSection = (blockId) => {
-    if (isDefaultSection(activeTab, blockId)) {
-      alert('Default template sections cannot be deleted. You can disable this section instead.');
+    const blockToDelete = tabBlocks.find(b => b.id === blockId);
+    if (isBlockDefault(activeTab, blockToDelete || { id: blockId })) {
+      showAlert({
+        type: 'info',
+        title: 'Cannot Delete Default Section',
+        message: 'Default template sections cannot be deleted, but you can disable/hide this section instead.',
+      });
       return;
     }
-    const blockToDelete = tabBlocks.find(b => b.id === blockId);
     if (blockToDelete && !canDeleteSection(blockToDelete)) {
-      alert('You do not have permission to delete this section. Only the author who added it or a Project Leader can delete it.');
+      showAlert({
+        type: 'warning',
+        title: 'Permission Required',
+        message: 'Only the person who added this section or a Project Leader can delete it.',
+      });
       return;
     }
     setConfirmDeleteId(blockId);
@@ -2205,8 +2364,13 @@ export default function ProjectView() {
 
   const confirmDelete = () => {
     if (!confirmDeleteId) return;
-    if (isDefaultSection(activeTab, confirmDeleteId)) {
-      alert('Default template sections cannot be deleted.');
+    const blockToDelete = tabBlocks.find(b => b.id === confirmDeleteId);
+    if (isBlockDefault(activeTab, blockToDelete || { id: confirmDeleteId })) {
+      showAlert({
+        type: 'info',
+        title: 'Cannot Delete Default Section',
+        message: 'Default template sections cannot be deleted.',
+      });
       setConfirmDeleteId(null);
       return;
     }
@@ -2581,7 +2745,6 @@ export default function ProjectView() {
   const saveDocMeta = async (newDocMeta = docMeta) => {
     setSaveStatus('saving');
     try {
-      setIsDocMetaSaving(true);
       await supabase
         .from('document_setup')
         .delete()
@@ -2600,15 +2763,11 @@ export default function ProjectView() {
       if (error) throw error;
       setDocMeta(newDocMeta);
       updateCachedWorkspace(prev => ({ ...prev, docMeta: newDocMeta }));
-      setDocMetaSaveSuccess(true);
-      setTimeout(() => setDocMetaSaveSuccess(false), 3000);
       notifySaveSuccess();
     } catch (err) {
       console.error('Error saving document identification metadata:', err);
-      alert('Failed to save document details: ' + err.message);
+      showError(err, 'Unable to Save Details', 'Unable to save document details right now. Please try again.');
       setSaveStatus('error');
-    } finally {
-      setIsDocMetaSaving(false);
     }
   };
 
@@ -2636,7 +2795,7 @@ export default function ProjectView() {
       notifySaveSuccess();
     } catch (err) {
       console.error('Error saving revision history:', err);
-      alert('Failed to save revision history: ' + err.message);
+      showError(err, 'Unable to Save Revision', 'We could not save the revision history right now. Please try again.');
       setSaveStatus('error');
     }
   };
@@ -2811,8 +2970,6 @@ export default function ProjectView() {
     try {
       setDocMeta(prev => ({ ...prev, sectionsChanged: detected }));
       await saveDocMeta({ ...docMeta, sectionsChanged: detected });
-      setSectionsReloadSuccess(true);
-      setTimeout(() => setSectionsReloadSuccess(false), 2000);
     } catch (e) {
       console.error('Error auto-saving reloaded sections:', e);
     } finally {
@@ -2884,7 +3041,11 @@ export default function ProjectView() {
 
   const handleSaveRevisionModal = async () => {
     if (!revisionFormData.version.trim() || !revisionFormData.description.trim()) {
-      alert('Please fill in both Version and Description of Changes.');
+      showAlert({
+        type: 'warning',
+        title: 'Missing Details',
+        message: 'Please fill in both the Version and Description of Changes.',
+      });
       return;
     }
     let updated;
@@ -2933,7 +3094,15 @@ export default function ProjectView() {
   };
 
   const handleDeleteRevision = async (index) => {
-    if (window.confirm(`Delete revision entry for ${revisionHistory[index]?.version}?`)) {
+    const verLabel = revisionHistory[index]?.version || 'this entry';
+    const confirmed = await showConfirm({
+      title: 'Delete Revision Entry',
+      message: `Are you sure you want to delete revision entry "${verLabel}"?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      destructive: true,
+    });
+    if (confirmed) {
       const updated = revisionHistory.filter((_, i) => i !== index);
       await saveRevisionHistory(updated);
       const latestVer = updated.length > 0 ? updated[updated.length - 1]?.version : 'v1.0';
@@ -3015,7 +3184,7 @@ export default function ProjectView() {
       setAiChangeResult(aiData);
     } catch (err) {
       console.error('AI Change Analysis failed:', err);
-      alert('AI Change Analysis error: ' + err.message);
+      showError(err, 'Change Summary Unavailable', 'The AI change summary service is temporarily unavailable. Please try again or enter your changes manually.');
     } finally {
       setIsAIChangeLoading(false);
     }
@@ -3050,7 +3219,7 @@ export default function ProjectView() {
       }
     } catch (err) {
       console.error('Error applying AI changes to tables:', err);
-      alert('Failed to apply changes: ' + err.message);
+      showError(err, 'Unable to Apply Changes', 'We could not apply those changes right now. Please try again.');
     }
   };
 
@@ -3068,7 +3237,11 @@ export default function ProjectView() {
     const valTrimmed = (addEntryModal.value || '').trim();
 
     if (!keyTrimmed && !valTrimmed) {
-      alert('Please fill in at least one field to create an entry.');
+      showAlert({
+        type: 'warning',
+        title: 'Missing Information',
+        message: 'Please fill in at least one field before saving.',
+      });
       return;
     }
 
@@ -3147,7 +3320,14 @@ export default function ProjectView() {
 
   // Add Requirement
   const handleInlineAddRequirement = () => {
-    if (!newReq.sectionId) { alert('Please select a section.'); return; }
+    if (!newReq.sectionId) {
+      showAlert({
+        type: 'warning',
+        title: 'Section Required',
+        message: 'Please choose a section before adding a requirement.',
+      });
+      return;
+    }
     const blocksCopy = [...tabBlocks];
     const idx = blocksCopy.findIndex(b => b.id === newReq.sectionId);
     if (idx === -1) return;
@@ -3285,7 +3465,7 @@ export default function ProjectView() {
       }
     } catch (err) {
       console.error('Error updating requirement linkage:', err);
-      alert('Failed to update linkage: ' + err.message);
+      showError(err, 'Unable to Update Link', 'We could not update the requirement link right now. Please try again.');
     }
   };
 
@@ -3338,10 +3518,14 @@ export default function ProjectView() {
       if (rebuiltBlocks[activeTabKey]) {
         setTabBlocks(rebuiltBlocks[activeTabKey]);
       }
-      alert('Requirement Traceability Matrix successfully synchronized with project requirements!');
+      showAlert({
+        type: 'success',
+        title: 'Matrix Synchronized',
+        message: 'The Requirement Traceability Matrix is now up to date with your project requirements.',
+      });
     } catch (err) {
       console.error('Error syncing matrix:', err);
-      alert('Failed to sync matrix: ' + err.message);
+      showError(err, 'Unable to Sync Matrix', 'We could not refresh the traceability matrix right now. Please try again.');
     }
   };
 
@@ -3730,7 +3914,7 @@ export default function ProjectView() {
                         </span>
                       </div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {project?.writtenBy || '-'}
+                        {renderAuthorshipBadges(project?.writtenBy, docMeta.writerEntries)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
                         <span className="text-[10px] text-slate-400 uppercase tracking-wider mr-1">Date Written:</span>
@@ -3746,7 +3930,7 @@ export default function ProjectView() {
                         </span>
                       </div>
                       <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {project?.reviewedBy || '-'}
+                        {renderAuthorshipBadges(project?.reviewedBy, docMeta.reviewerEntries)}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">
                         <span className="text-[10px] text-slate-400 uppercase tracking-wider mr-1">Date Reviewed:</span>
@@ -5215,7 +5399,7 @@ export default function ProjectView() {
         )}
 
         {activeTab === 'RTM Matrix' && (
-          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-6 transition-colors">
+          <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[20px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 pb-14 space-y-6 transition-colors">
             <TraceabilityMatrix 
               projectBlocks={projectBlocks} 
               project={project}
@@ -5318,7 +5502,7 @@ export default function ProjectView() {
                   const ml = depth === 2 ? 'ml-0' : depth === 3 ? 'ml-4' : 'ml-8';
                   const isSelected = activeSectionId === block.id;
                   const isPendingDelete = confirmDeleteId === block.id;
-                  const isDefault = isDefaultSection(activeTab, block.id);
+                  const isDefault = isBlockDefault(activeTab, block);
                   const isDisabled = !!block.disabled;
                   const canEnable = canEnableSection(block);
                   const isEditingThis = editingSectionId === block.id;

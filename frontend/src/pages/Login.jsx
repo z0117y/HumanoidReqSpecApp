@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { User, Lock, Eye, EyeOff, FileText, Mail, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { toFriendlyError } from '../utils/errorMessages';
 
 export default function Login() {
   const [emailOrUsername, setEmailOrUsername] = useState('');
@@ -38,7 +39,7 @@ export default function Login() {
         setError("Your email address has not been verified yet. Please check your inbox or spam folder to activate your account.");
       } else {
         setUnverifiedEmail('');
-        setError(err.message || 'Failed to sign in. Please check your credentials.');
+        setError(toFriendlyError(err, 'Unable to sign in. Please check your credentials and try again.'));
       }
     } finally {
       setIsSubmitting(false);
@@ -58,7 +59,7 @@ export default function Login() {
       if (error) throw error;
       setResendSuccess(`Verification email sent to ${unverifiedEmail}! Please check your inbox.`);
     } catch (err) {
-      setError(err.message || 'Failed to resend verification email.');
+      setError(toFriendlyError(err, 'Unable to resend the verification email right now. Please try again later.'));
     } finally {
       setIsResending(false);
     }

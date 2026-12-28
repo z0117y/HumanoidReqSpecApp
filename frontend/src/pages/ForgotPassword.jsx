@@ -2,15 +2,19 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Mail, FileText } from 'lucide-react';
 import { supabase } from '../supabaseClient';
+import { toFriendlyError } from '../utils/errorMessages';
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError('');
+    setIsSubmitting(true);
     try {
       const origin = (import.meta.env.VITE_SITE_URL || window.location.origin).replace(/\/$/, '');
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
@@ -19,7 +23,9 @@ export default function ForgotPassword() {
       if (error) throw error;
       setSubmitted(true);
     } catch (err) {
-      setError(err.message || 'Failed to send password reset email.');
+      setError(toFriendlyError(err, 'Unable to send the password reset email right now. Please try again.'));
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -70,9 +76,10 @@ export default function ForgotPassword() {
               <div className="pt-4">
                 <button
                   type="submit"
-                  className="w-full flex justify-center py-3 px-4 rounded-full text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+                  disabled={isSubmitting}
+                  className="w-full flex justify-center py-3 px-4 rounded-full text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md hover:shadow-lg transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  Reset Password
+                  {isSubmitting ? 'Sending Reset Link...' : 'Reset Password'}
                 </button>
               </div>
             </form>

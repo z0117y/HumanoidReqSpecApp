@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { User, Lock, Eye, EyeOff, Mail, FileText, CheckCircle2 } from 'lucide-react';
+import { toFriendlyError } from '../utils/errorMessages';
 
 const validatePassword = (pwd) => {
   if (pwd.length < 8) return 'Password must be at least 8 characters long.';
@@ -84,7 +85,7 @@ export default function Register() {
       if (err.message && (err.message.toLowerCase().includes('already registered') || err.message.toLowerCase().includes('unique constraint') || err.message.toLowerCase().includes('already been registered'))) {
         setError("An account with this email is already registered.");
       } else {
-        setError(err.message || 'Failed to create account.');
+        setError(toFriendlyError(err, 'Unable to create your account right now. Please try again.'));
       }
     } finally {
       setIsSubmitting(false);

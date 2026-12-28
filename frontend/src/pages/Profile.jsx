@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Camera, Save, User, Mail, ShieldCheck, AlertCircle, CheckCircle2, ArrowLeft, RefreshCw, KeyRound, Clock, MessageSquare, ArrowRight, Send, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
+import { toFriendlyError } from '../utils/errorMessages';
 
 export default function Profile() {
   const { user, refreshProfile } = useAuth();
@@ -117,7 +118,7 @@ export default function Profile() {
       showNotification('success', 'Profile updated successfully!');
     } catch (err) {
       console.error('Error saving profile:', err);
-      showNotification('error', err.message || 'Error saving profile.');
+      showNotification('error', toFriendlyError(err, 'Unable to save your profile changes right now. Please try again.'));
     } finally {
       setIsSaving(false);
     }
@@ -187,7 +188,7 @@ export default function Profile() {
       ) {
         showNotification('error', 'This email is already registered to another account.');
       } else {
-        showNotification('error', msg || 'Failed to send email verification link.');
+        showNotification('error', toFriendlyError(err, 'Unable to send the verification email right now. Please try again later.'));
       }
     } finally {
       setIsSendingEmailLink(false);
@@ -213,7 +214,7 @@ export default function Profile() {
       showNotification('success', `Verification link resent to ${pendingEmail}! Check your inbox.`);
     } catch (err) {
       console.error('Error resending email link:', err);
-      showNotification('error', `Failed to resend: ${err.message}`);
+      showNotification('error', toFriendlyError(err, 'Unable to resend the verification email right now. Please try again later.'));
     } finally {
       setIsSendingEmailLink(false);
     }
@@ -254,7 +255,7 @@ export default function Profile() {
       showNotification('success', `Password reset instructions sent to ${user?.email}!`);
     } catch (err) {
       console.error('Error sending reset link:', err);
-      showNotification('error', `Failed to send reset link: ${err.message}`);
+      showNotification('error', toFriendlyError(err, 'Unable to send the password reset email right now. Please try again later.'));
     } finally {
       setIsSendingReset(false);
     }

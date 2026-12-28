@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PenTool, Image as ImageIcon, Stamp, Trash2, Upload, CheckCircle2, X } from 'lucide-react';
+import { useDialog } from '../context/DialogContext';
 
 export default function SignatureModal({ isOpen, onClose, onSave, approverName }) {
+  const { showAlert } = useDialog();
   const [activeTab, setActiveTab] = useState('draw'); // 'draw' | 'upload-sig' | 'chop'
   const canvasRef = useRef(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -106,7 +108,11 @@ export default function SignatureModal({ isOpen, onClose, onSave, approverName }
     }
 
     if (!signatureData && !chopData) {
-      alert("Please provide a signature or an official company chop.");
+      showAlert({
+        type: 'warning',
+        title: 'Signature Required',
+        message: 'Please draw or upload a signature, or upload an official company stamp before saving.',
+      });
       return;
     }
 

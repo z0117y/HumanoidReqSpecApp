@@ -1,11 +1,15 @@
-import React, { useMemo, useRef, useEffect } from 'react';
+import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import JoditEditor from 'jodit-react';
 import 'jodit/es5/jodit.min.css';
+import { ArrowLeft, Minimize2 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 
 export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect, readOnly = false }) {
   const editor = useRef(null);
   const wrapperRef = useRef(null);
+  const pushedHistoryRef = useRef(false);
+  const [isFullsize, setIsFullsize] = useState(false);
   const { isDark } = useTheme();
 
   const config = useMemo(() => ({
@@ -104,6 +108,69 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
     return () => wrapper.removeEventListener('keydown', handleKeyDown, true);
   }, [onChange]);
 
+  const exitFullsize = useCallback(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const container = wrapper.querySelector('.jodit-container.jodit_fullsize');
+    if (!container) return;
+    const toggleBtn = wrapper.querySelector('.jodit-toolbar-button_fullsize button, .jodit-ui-button[data-ref="fullsize"]');
+    if (toggleBtn) {
+      toggleBtn.click();
+    } else {
+      container.classList.remove('jodit_fullsize');
+      setIsFullsize(false);
+    }
+  }, []);
+
+  // Track Jodit fullsize toggle so users get Esc key, visible Exit button, and safe Browser Back
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const syncFullsizeState = () => {
+      const active = Boolean(wrapper.querySelector('.jodit-container.jodit_fullsize'));
+      setIsFullsize(active);
+    };
+    const observer = new MutationObserver(syncFullsizeState);
+    observer.observe(wrapper, { attributes: true, attributeFilter: ['class'], subtree: true });
+    syncFullsizeState();
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!isFullsize) {
+      if (pushedHistoryRef.current) {
+        pushedHistoryRef.current = false;
+        if (window.history.state?.joditFullsize) {
+          window.history.back();
+        }
+      }
+      return;
+    }
+
+    if (!window.history.state?.joditFullsize) {
+      window.history.pushState({ ...(window.history.state || {}), joditFullsize: true }, '');
+      pushedHistoryRef.current = true;
+    }
+
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' || (e.metaKey && e.key === '.')) {
+        e.preventDefault();
+        exitFullsize();
+      }
+    };
+    const handlePopState = () => {
+      pushedHistoryRef.current = false;
+      exitFullsize();
+    };
+
+    window.addEventListener('keydown', handleEsc);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [isFullsize, exitFullsize]);
+
   return (
     <div 
       ref={wrapperRef}
@@ -120,6 +187,36 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
           }
         }}
       />
+      {isFullsize && createPortal(
+        <div
+          className="fixed top-0 left-0 right-0 h-11 z-[1000000] flex items-center justify-between px-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 shadow-sm"
+          role="region"
+          aria-label="Fullscreen editor header"
+        >
+          <button
+            type="button"
+            onClick={exitFullsize}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-100 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition cursor-pointer"
+            title="Back to Section Editor (Esc)"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Section</span>
+          </button>
+          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+            <span className="hidden sm:inline font-medium">Fullscreen Editor</span>
+            <button
+              type="button"
+              onClick={exitFullsize}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              title="Exit Fullscreen (Esc)"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Exit (Esc)</span>
+            </button>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

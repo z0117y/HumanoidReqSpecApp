@@ -206,11 +206,10 @@ export const guidelinesDB = {
 
 export const getSectionGuideline = (sectionId, sectionTitle) => {
   if (!sectionId && !sectionTitle) return '';
-  if (sectionId && guidelinesDB[sectionId]) return guidelinesDB[sectionId];
-  if (sectionTitle && guidelinesDB[sectionTitle]) return guidelinesDB[sectionTitle];
   if (sectionTitle) {
     const clean = sectionTitle.trim();
     if (guidelinesDB[clean]) return guidelinesDB[clean];
   }
+  if (sectionId && guidelinesDB[sectionId]) return guidelinesDB[sectionId];
   return '';
 };

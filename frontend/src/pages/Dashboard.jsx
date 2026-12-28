@@ -4,6 +4,7 @@ import { Plus, Users, Settings2, X, Search, Filter, RotateCcw, Shield, CheckCirc
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../supabaseClient';
 import { getProjectSlug } from '../utils/slugUtils';
+import { toFriendlyError } from '../utils/errorMessages';
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -37,17 +38,15 @@ export default function Dashboard() {
 
       // Filter projects where current user is creator OR an invited team member
       const userProjects = (data || []).filter(p => {
-        const isCreator = (p.created_by === user?.id) || 
-                          (user?.email && p.written_by && p.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));
+        const isCreator = p.created_by === user?.id;
         const isMember = p.project_members?.some(m => m.user_id === user?.id);
         return isCreator || isMember;
       });
 
       const mapped = userProjects.map(p => {
         const matchedMember = p.project_members?.find(m => m.user_id === user?.id);
-        const isCreator = (p.created_by === user?.id) || 
-                          (user?.email && p.written_by && p.written_by.toLowerCase().includes(user.email.split('@')[0].toLowerCase()));
-        const role = isCreator ? 'Project Leader' : (matchedMember?.role === 'Leader' ? 'Project Leader' : 'Project Member');
+        const isCreator = p.created_by === user?.id;
+        const role = (isCreator || matchedMember?.role === 'Leader') ? 'Project Leader' : 'Project Member';
         
         const hasCreator = p.project_members?.some(m => m.user_id === p.created_by);
         const memberCount = (p.project_members || []).length + (hasCreator ? 0 : 1);
@@ -67,7 +66,7 @@ export default function Dashboard() {
       setProjects(mapped);
     } catch (err) {
       console.error('Error fetching projects:', err);
-      setDbError(err.message || 'Failed to connect to database.');
+      setDbError(toFriendlyError(err, 'Unable to load your projects right now. Please refresh the page and try again.'));
     } finally {
       setLoading(false);
     }

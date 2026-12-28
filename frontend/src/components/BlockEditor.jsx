@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import RequirementDescriptionEditor from './RequirementDescriptionEditor';
 import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
 import { useAIAudit } from '../context/AIAuditContext';
+import { useDialog } from '../context/DialogContext';
 const LinkageDropdown = ({ value, options, onChange, isRoot = false, disabled = false }) => {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef(null);
@@ -117,6 +118,7 @@ export default function BlockEditor({
   onOpenCommentsModal
 }) {
   const { user } = useAuth();
+  const { showAlert } = useDialog();
   const currentUserDisplayName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.user_metadata?.name || user?.email?.split('@')[0] || 'Author';
   const { removeAuditResult } = useAIAudit();
   const editorContainerRef = useRef(null);
@@ -249,6 +251,37 @@ export default function BlockEditor({
   const [figureImage, setFigureImage] = useState(null);
   const [figureCaption, setFigureCaption] = useState('');
   const [figureError, setFigureError] = useState('');
+  const isInsertingFigureRef = useRef(false);
+
+  const loadFigureBlob = (blob) => {
+    if (!blob) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setFigureImage(event.target.result);
+      setFigureError('');
+    };
+    reader.readAsDataURL(blob);
+  };
+
+  useEffect(() => {
+    if (!showFigureModal) return;
+    const handleModalPaste = (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.indexOf('image') !== -1) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            e.preventDefault();
+            loadFigureBlob(blob);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handleModalPaste);
+    return () => window.removeEventListener('paste', handleModalPaste);
+  }, [showFigureModal]);
 
   // Table Modal States
   const [showTableModal, setShowTableModal] = useState(false);
@@ -256,6 +289,7 @@ export default function BlockEditor({
   const [tableCols, setTableCols] = useState(3);
   const [tableCaption, setTableCaption] = useState('');
   const [tableError, setTableError] = useState('');
+  const isInsertingTableRef = useRef(false);
   
   // Find the currently active block
   const activeBlockIndex = blocks.findIndex(b => b.id === activeSectionId);
@@ -447,7 +481,11 @@ export default function BlockEditor({
     if (!activeBlock) return;
     const parentDepth = activeBlock.id.split('.').length;
     if (parentDepth >= 4) {
-      alert("Maximum nesting depth reached (Level 4).");
+      showAlert({
+        type: 'warning',
+        title: 'Maximum Section Depth Reached',
+        message: 'Subsections can only be nested up to 4 levels deep (for example, 3.1.1.1).',
+      });
       return;
     }
 
@@ -465,6 +503,7 @@ export default function BlockEditor({
       linkage: '',
       content: '',
       requirements: [],
+      isDefault: false,
       createdBy: currentUserDisplayName,
       createdById: user?.id || null,
       createdAt: new Date().toISOString()
@@ -491,20 +530,25 @@ export default function BlockEditor({
     if (!activeBlock) return;
     const parts = activeBlock.id.split('.');
     const depth = parts.length;
-    const parentId = parts.slice(0, -1).join('.');
+    const parentPrefix = parts.slice(0, -1).join('.');
+    const siblingPrefix = parentPrefix ? `${parentPrefix}.` : '';
+    const activeSiblingNum = parseInt(parts[depth - 1], 10);
+    const newSiblingNum = (isNaN(activeSiblingNum) ? 0 : activeSiblingNum) + 1;
+    const newId = `${siblingPrefix}${newSiblingNum}`;
 
-    let siblings = [];
-    if (depth === 1) {
-      siblings = blocks.filter(b => b.id.split('.').length === 1);
-    } else {
-      siblings = blocks.filter(b => 
-        b.id.startsWith(parentId + '.') && 
-        b.id.split('.').length === depth
-      );
-    }
+    // Shift every sibling at this level >= newSiblingNum (and all of their descendants) up by +1
+    const shiftedBlocks = blocks.map(b => {
+      const bParts = String(b.id || '').split('.');
+      if (bParts.length < depth) return b;
+      const bParent = bParts.slice(0, depth - 1).join('.');
+      if (bParent !== parentPrefix) return b;
+      const segNum = parseInt(bParts[depth - 1], 10);
+      if (isNaN(segNum) || segNum < newSiblingNum) return b;
+      const nextParts = [...bParts];
+      nextParts[depth - 1] = String(segNum + 1);
+      return { ...b, id: nextParts.join('.') };
+    });
 
-    const newId = generateNextId(parentId, siblings);
-    
     const newBlock = {
       id: newId,
       title: 'New Section',
@@ -513,15 +557,16 @@ export default function BlockEditor({
       linkage: '',
       content: '',
       requirements: [],
+      isDefault: false,
       createdBy: currentUserDisplayName,
       createdById: user?.id || null,
       createdAt: new Date().toISOString()
     };
 
-    // Find the last descendant of activeBlock to insert after the current block subtree
+    // Insert right after activeBlock and all of its descendants
     let lastIndex = activeBlockIndex;
-    for (let i = activeBlockIndex + 1; i < blocks.length; i++) {
-      if (blocks[i].id.startsWith(activeBlock.id + '.')) {
+    for (let i = activeBlockIndex + 1; i < shiftedBlocks.length; i++) {
+      if (shiftedBlocks[i].id.startsWith(activeBlock.id + '.')) {
         lastIndex = i;
       } else {
         break;
@@ -529,7 +574,7 @@ export default function BlockEditor({
     }
     const insertIndex = lastIndex + 1;
 
-    const updated = [...blocks];
+    const updated = [...shiftedBlocks];
     updated.splice(insertIndex, 0, newBlock);
     setBlocks(updated);
     setActiveSectionId(newId);
@@ -1115,22 +1160,7 @@ export default function BlockEditor({
                   Figure Image (Upload file or paste screenshot with Ctrl+V)
                 </label>
                 <div 
-                  onPaste={(e) => {
-                    const items = e.clipboardData?.items;
-                    if (items) {
-                      for (let i = 0; i < items.length; i++) {
-                        if (items[i].type.indexOf('image') !== -1) {
-                          const blob = items[i].getAsFile();
-                          const reader = new FileReader();
-                          reader.onload = (event) => setFigureImage(event.target.result);
-                          reader.readAsDataURL(blob);
-                          break;
-                        }
-                      }
-                    }
-                  }}
-                  tabIndex={0}
-                  className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 rounded-xl p-4 text-center cursor-pointer transition bg-slate-50/50 dark:bg-slate-800/40 focus:outline-indigo-500"
+                  className="border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 rounded-xl p-4 text-center transition bg-slate-50/50 dark:bg-slate-800/40"
                 >
                   {figureImage ? (
                     <div className="space-y-2">
@@ -1138,7 +1168,7 @@ export default function BlockEditor({
                       <button 
                         type="button" 
                         onClick={(e) => { e.stopPropagation(); setFigureImage(null); }}
-                        className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 underline font-medium"
+                        className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 underline font-medium cursor-pointer"
                       >
                         Remove &amp; select another
                       </button>
@@ -1146,7 +1176,9 @@ export default function BlockEditor({
                   ) : (
                     <label className="cursor-pointer block space-y-2 py-4">
                       <Upload className="w-8 h-8 text-indigo-400 mx-auto" />
-                      <div className="text-xs text-slate-600 dark:text-slate-300 font-medium">Click to select image file, or click here and press Ctrl+V</div>
+                      <div className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                        Click here to select an image, or press <kbd className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 text-[10px] font-mono">Ctrl+V</kbd> anywhere to paste
+                      </div>
                       <div className="text-xs text-slate-400 dark:text-slate-500">PNG, JPG, WebP, SVG supported</div>
                       <input 
                         type="file" 
@@ -1154,11 +1186,8 @@ export default function BlockEditor({
                         className="hidden" 
                         onChange={(e) => {
                           const file = e.target.files?.[0];
-                          if (file) {
-                            const reader = new FileReader();
-                            reader.onload = (event) => setFigureImage(event.target.result);
-                            reader.readAsDataURL(file);
-                          }
+                          if (file) loadFigureBlob(file);
+                          e.target.value = '';
                         }} 
                       />
                     </label>
@@ -1199,24 +1228,30 @@ export default function BlockEditor({
               <button
                 type="button"
                 onClick={() => {
+                  if (isInsertingFigureRef.current) return;
                   if (!figureImage) {
                     setFigureError('Please upload or paste an image first.');
                     return;
                   }
-                  const figIndex = (activeBlock.content?.match(/<figure|<img/gi) || []).length + 1;
-                  const figNum = `${activeBlock.id}.${figIndex}`;
-                  const cap = figureCaption.trim() || 'Diagram';
-                  const figHtml = `<p><br></p><figure class="srs-figure" data-caption="${cap}" data-figure-num="Figure ${figNum}" style="text-align: center; margin: 24px 0; page-break-inside: avoid;">
+                  isInsertingFigureRef.current = true;
+                  try {
+                    const figIndex = (activeBlock.content?.match(/<figure|<img/gi) || []).length + 1;
+                    const figNum = `${activeBlock.id}.${figIndex}`;
+                    const cap = figureCaption.trim() || 'Diagram';
+                    const figHtml = `<p><br></p><figure class="srs-figure" data-caption="${cap}" data-figure-num="Figure ${figNum}" style="text-align: center; margin: 24px 0; page-break-inside: avoid;">
   <img src="${figureImage}" alt="${cap}" style="max-width: 95%; max-height: 480px; height: auto; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px; background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,0.06); display: inline-block;" />
   <figcaption style="margin-top: 10px; font-size: 10.5pt; font-weight: bold; color: inherit; font-style: italic;">
     Figure ${figNum}. ${cap}
   </figcaption>
 </figure><p><br></p>`;
-                  handleUpdateBlock('content', (activeBlock.content || '') + figHtml);
-                  setShowFigureModal(false);
-                  setFigureImage(null);
-                  setFigureCaption('');
-                  setFigureError('');
+                    handleUpdateBlock('content', (activeBlock.content || '') + figHtml);
+                    setShowFigureModal(false);
+                    setFigureImage(null);
+                    setFigureCaption('');
+                    setFigureError('');
+                  } finally {
+                    setTimeout(() => { isInsertingFigureRef.current = false; }, 300);
+                  }
                 }}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center gap-1.5"
               >
@@ -1270,12 +1305,18 @@ export default function BlockEditor({
                     <button
                       type="button"
                       onClick={() => {
-                        const currentContent = activeBlock.content || '';
-                        const newContent = currentContent ? `${currentContent}<p><br></p>${standardSkeleton.html}` : standardSkeleton.html;
-                        handleUpdateBlock('content', newContent);
-                        setShowTableModal(false);
-                        setTableCaption('');
-                        setTableError('');
+                        if (isInsertingTableRef.current) return;
+                        isInsertingTableRef.current = true;
+                        try {
+                          const currentContent = activeBlock.content || '';
+                          const newContent = currentContent ? `${currentContent}<p><br></p>${standardSkeleton.html}` : standardSkeleton.html;
+                          handleUpdateBlock('content', newContent);
+                          setShowTableModal(false);
+                          setTableCaption('');
+                          setTableError('');
+                        } finally {
+                          setTimeout(() => { isInsertingTableRef.current = false; }, 300);
+                        }
                       }}
                       className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
@@ -1353,31 +1394,34 @@ export default function BlockEditor({
               <button
                 type="button"
                 onClick={() => {
+                  if (isInsertingTableRef.current) return;
                   if (!tableCaption.trim()) {
                     setTableError('Please provide a caption for the table.');
                     return;
                   }
-                  const existingTableCount = (activeBlock.content?.match(/<table/gi) || []).length;
-                  const reqOffset = activeBlock.requirements?.length > 0 ? 2 : 1;
-                  const tblIdx = existingTableCount + reqOffset;
-                  const tblNum = `${activeBlock.id}.${tblIdx}`;
-                  const cap = tableCaption.trim();
+                  isInsertingTableRef.current = true;
+                  try {
+                    const existingTableCount = (activeBlock.content?.match(/<table/gi) || []).length;
+                    const reqOffset = activeBlock.requirements?.length > 0 ? 2 : 1;
+                    const tblIdx = existingTableCount + reqOffset;
+                    const tblNum = `${activeBlock.id}.${tblIdx}`;
+                    const cap = tableCaption.trim();
 
-                  let headersHtml = '';
-                  for (let c = 1; c <= tableCols; c++) {
-                    headersHtml += `<th style="border: 1px solid #cbd5e1; padding: 8px 12px; font-weight: bold; text-align: left;">Header ${c}</th>`;
-                  }
-
-                  let rowsHtml = '';
-                  for (let r = 1; r <= tableRows; r++) {
-                    rowsHtml += '<tr>';
+                    let headersHtml = '';
                     for (let c = 1; c <= tableCols; c++) {
-                      rowsHtml += `<td style="border: 1px solid #cbd5e1; padding: 8px 12px;">Row ${r}, Col ${c}</td>`;
+                      headersHtml += `<th style="border: 1px solid #cbd5e1; padding: 8px 12px; font-weight: bold; text-align: left;">Header ${c}</th>`;
                     }
-                    rowsHtml += '</tr>';
-                  }
 
-                  const tableHtml = `<p><br></p><table class="srs-table" data-caption="${cap}" data-table-num="Table ${tblNum}" style="width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 10pt; border: 1px solid #cbd5e1;">
+                    let rowsHtml = '';
+                    for (let r = 1; r <= tableRows; r++) {
+                      rowsHtml += '<tr>';
+                      for (let c = 1; c <= tableCols; c++) {
+                        rowsHtml += `<td style="border: 1px solid #cbd5e1; padding: 8px 12px;">Row ${r}, Col ${c}</td>`;
+                      }
+                      rowsHtml += '</tr>';
+                    }
+
+                    const tableHtml = `<p><br></p><table class="srs-table" data-caption="${cap}" data-table-num="Table ${tblNum}" style="width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 10pt; border: 1px solid #cbd5e1;">
   <caption style="caption-side: top; text-align: left; font-size: 10.5pt; font-weight: bold; color: inherit; padding-bottom: 8px; font-style: italic;">
     Table ${tblNum}. ${cap}
   </caption>
@@ -1391,10 +1435,13 @@ export default function BlockEditor({
   </tbody>
 </table><p><br></p>`;
 
-                  handleUpdateBlock('content', (activeBlock.content || '') + tableHtml);
-                  setShowTableModal(false);
-                  setTableCaption('');
-                  setTableError('');
+                    handleUpdateBlock('content', (activeBlock.content || '') + tableHtml);
+                    setShowTableModal(false);
+                    setTableCaption('');
+                    setTableError('');
+                  } finally {
+                    setTimeout(() => { isInsertingTableRef.current = false; }, 300);
+                  }
                 }}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer flex items-center gap-1.5"
               >
