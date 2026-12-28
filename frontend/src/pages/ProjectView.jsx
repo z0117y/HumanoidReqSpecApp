@@ -315,6 +315,10 @@ export default function ProjectView() {
   // This holds the actual live blocks for the current tab.
   const [tabBlocks, setTabBlocks] = useState([]);
   const [projectBlocks, setProjectBlocks] = useState({});
+  const tabSaveTimerRef = useRef({});
+  const pendingTabSaveRef = useRef({});
+  const tabSaveChainRef = useRef(Promise.resolve());
+  const persistedSectionUuidsRef = useRef({});
 
   // Dynamically renumbered blocks where disabled sections shift active numbers sequentially
   const processedTabBlocks = useMemo(() => {
@@ -358,6 +362,15 @@ export default function ProjectView() {
       syncAuditsWithBlocks(id, projectBlocks);
     }
   }, [id, projectBlocks, syncAuditsWithBlocks]);
+
+  // Flush any debounced tab block saves on tab change or unmount
+  useEffect(() => {
+    return () => {
+      Object.keys(pendingTabSaveRef.current || {}).forEach((k) => {
+        flushTabSave(k);
+      });
+    };
+  }, [activeTab]);
 
   // Ensure copilot drawer is closed when navigating away from project view
   useEffect(() => {
@@ -1211,7 +1224,248 @@ export default function ProjectView() {
     }
   };
 
-  const handleUpdateTabBlocks = async (newBlocks) => {
+  const flushTabSave = (targetKey) => {
+    if (tabSaveTimerRef.current[targetKey]) {
+      clearTimeout(tabSaveTimerRef.current[targetKey]);
+      delete tabSaveTimerRef.current[targetKey];
+    }
+    const pending = pendingTabSaveRef.current[targetKey];
+    if (!pending) return tabSaveChainRef.current;
+    delete pendingTabSaveRef.current[targetKey];
+
+    const runSave = async () => {
+      const {
+        tabKey,
+        activeTabSnap,
+        previousBlocks,
+        newBlocks,
+        removedUuids,
+        removedSectionIds,
+        metaChanged,
+        updatedMeta,
+        shiftedDisabledMap,
+        shiftedStatusMap
+      } = pending;
+
+      // Hydrate any docSectionUuid persisted by an earlier queued save
+      const uuidCache = persistedSectionUuidsRef.current[tabKey] || {};
+      const hydratedPrev = previousBlocks.map(b =>
+        !b.docSectionUuid && uuidCache[b.id] ? { ...b, docSectionUuid: uuidCache[b.id] } : b
+      );
+      const hydratedNew = newBlocks.map(b =>
+        !b.docSectionUuid && uuidCache[b.id] ? { ...b, docSectionUuid: uuidCache[b.id] } : b
+      );
+
+      setSaveStatus('saving');
+      try {
+        // 1. Delete ONLY explicitly removed sections (by doc_section UUID when available so shifted siblings are not deleted)
+        if (removedUuids.length > 0) {
+          const { error: delUuidErr } = await supabase
+            .from('document_sections')
+            .delete()
+            .eq('project_id', id)
+            .in('doc_section', removedUuids);
+          if (delUuidErr) throw delUuidErr;
+        }
+        if (removedSectionIds.length > 0) {
+          const { error: delIdErr } = await supabase
+            .from('document_sections')
+            .delete()
+            .eq('project_id', id)
+            .eq('section_type', tabKey)
+            .in('section_id', removedSectionIds);
+          if (delIdErr) throw delIdErr;
+        }
+
+        // 2. Save existing & newly added sections without overwriting existing created_by / is_default ownership
+        const prevByUuid = new Map(
+          hydratedPrev.filter(b => b.docSectionUuid).map(b => [b.docSectionUuid, b])
+        );
+        const renamedBlocks = hydratedNew.filter(
+          b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id !== b.id
+        );
+
+        if (renamedBlocks.length > 0) {
+          const parkPayload = renamedBlocks.map(rb => ({
+            doc_section: rb.docSectionUuid,
+            project_id: id,
+            section_type: tabKey,
+            section_id: `__tmp_${rb.docSectionUuid}`,
+            title: rb.title,
+            content: rb.content || ''
+          }));
+          const { error: parkErr } = await supabase
+            .from('document_sections')
+            .upsert(parkPayload, { onConflict: 'doc_section' });
+          if (parkErr) throw parkErr;
+
+          const renamePayload = renamedBlocks.map(rb => ({
+            doc_section: rb.docSectionUuid,
+            project_id: id,
+            section_type: tabKey,
+            section_id: rb.id,
+            title: rb.title,
+            content: rb.content || ''
+          }));
+          const { error: renameErr } = await supabase
+            .from('document_sections')
+            .upsert(renamePayload, { onConflict: 'doc_section' });
+          if (renameErr) throw renameErr;
+        }
+
+        const existingUnrenamed = hydratedNew.filter(
+          b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id === b.id
+        );
+        const newBlocksToSave = hydratedNew.filter(b => !b.docSectionUuid);
+
+        const dbSectionsMap = {};
+        renamedBlocks.forEach(rb => {
+          dbSectionsMap[rb.id] = rb.docSectionUuid;
+        });
+
+        if (existingUnrenamed.length > 0) {
+          const existingPayload = existingUnrenamed.map(b => ({
+            project_id: id,
+            section_type: tabKey,
+            section_id: b.id,
+            title: b.title,
+            content: b.content || ''
+          }));
+          const { data: upsertedExisting, error: existingErr } = await supabase
+            .from('document_sections')
+            .upsert(existingPayload, { onConflict: 'project_id,section_type,section_id' })
+            .select('doc_section, section_id');
+          if (existingErr) throw existingErr;
+          (upsertedExisting || []).forEach(s => {
+            dbSectionsMap[s.section_id] = s.doc_section;
+          });
+        }
+
+        if (newBlocksToSave.length > 0) {
+          const newPayloadWithMeta = newBlocksToSave.map(b => ({
+            project_id: id,
+            section_type: tabKey,
+            section_id: b.id,
+            title: b.title,
+            content: b.content || '',
+            created_by: b.createdById || user?.id || null,
+            is_default: isBlockDefault(activeTabSnap, b)
+          }));
+          let { data: upsertedNew, error: newErr } = await supabase
+            .from('document_sections')
+            .upsert(newPayloadWithMeta, { onConflict: 'project_id,section_type,section_id' })
+            .select('doc_section, section_id');
+
+          if (newErr && (String(newErr.message || '').includes('created_by') || String(newErr.message || '').includes('is_default') || newErr.code === 'PGRST204')) {
+            const fallbackPayload = newBlocksToSave.map(b => ({
+              project_id: id,
+              section_type: tabKey,
+              section_id: b.id,
+              title: b.title,
+              content: b.content || ''
+            }));
+            const retry = await supabase
+              .from('document_sections')
+              .upsert(fallbackPayload, { onConflict: 'project_id,section_type,section_id' })
+              .select('doc_section, section_id');
+            upsertedNew = retry.data;
+            newErr = retry.error;
+          }
+          if (newErr) throw newErr;
+          (upsertedNew || []).forEach(s => {
+            dbSectionsMap[s.section_id] = s.doc_section;
+          });
+
+          if ((upsertedNew || []).length > 0) {
+            persistedSectionUuidsRef.current[tabKey] = {
+              ...(persistedSectionUuidsRef.current[tabKey] || {}),
+              ...dbSectionsMap
+            };
+            const applyUuid = (list) => (list || []).map(b =>
+              !b.docSectionUuid && dbSectionsMap[b.id]
+                ? { ...b, docSectionUuid: dbSectionsMap[b.id] }
+                : b
+            );
+            setTabBlocks(prev => applyUuid(prev));
+            setProjectBlocks(prev => ({ ...prev, [tabKey]: applyUuid(prev[tabKey]) }));
+            updateCachedWorkspace(prev => ({
+              ...prev,
+              projectBlocks: { ...(prev.projectBlocks || {}), [tabKey]: applyUuid(prev.projectBlocks?.[tabKey]) }
+            }));
+          }
+        }
+
+        // 3. Save requirements serially to prevent DELETE+INSERT 409 conflicts during rapid typing
+        const { error: deleteReqError } = await supabase
+          .from('requirements')
+          .delete()
+          .eq('project_id', id)
+          .eq('section_type', tabKey);
+
+        if (deleteReqError) throw deleteReqError;
+
+        const reqsToInsert = hydratedNew.flatMap(b => {
+          const sectionUuid = dbSectionsMap[b.id] || b.docSectionUuid;
+          return (b.requirements || []).map(r => ({
+            project_id: id,
+            section_type: tabKey,
+            section_id: sectionUuid,
+            req_id: r.reqId,
+            description: r.description,
+            priority: r.priority || 'Medium',
+            v_and_v: r.vv || '',
+            linkage: r.linkage || ''
+          }));
+        }).filter(r => r.section_id);
+
+        if (reqsToInsert.length > 0) {
+          const { error: reqError } = await supabase
+            .from('requirements')
+            .upsert(reqsToInsert, { onConflict: 'project_id,req_id' });
+          if (reqError) throw reqError;
+        }
+
+        const persistGuidanceMap = async (setupKey, mapObj) => {
+          await supabase
+            .from('document_setup')
+            .delete()
+            .eq('project_id', id)
+            .eq('entry_type', 'Guidance')
+            .eq('key', setupKey);
+
+          await supabase
+            .from('document_setup')
+            .insert([{
+              project_id: id,
+              entry_type: 'Guidance',
+              key: setupKey,
+              value: JSON.stringify(mapObj)
+            }]);
+        };
+
+        if (metaChanged) {
+          await persistGuidanceMap('__CUSTOM_SECTIONS_META__', updatedMeta);
+        }
+        if (shiftedDisabledMap) {
+          await persistGuidanceMap('__DISABLED_SECTIONS__', shiftedDisabledMap);
+        }
+        if (shiftedStatusMap) {
+          await persistGuidanceMap('__SECTION_STATUS__', shiftedStatusMap);
+        }
+
+        notifySaveSuccess();
+      } catch (err) {
+        console.error('Error persisting tab blocks to database:', err);
+        setSaveStatus('error');
+      }
+    };
+
+    const nextPromise = tabSaveChainRef.current.then(runSave, runSave);
+    tabSaveChainRef.current = nextPromise;
+    return nextPromise;
+  };
+
+  const handleUpdateTabBlocks = (newBlocks) => {
     const key = mapToBlockKey(activeTab);
     const previousBlocks = projectBlocks[key] || tabBlocks || [];
     const survivingUuids = new Set(newBlocks.map(b => b.docSectionUuid).filter(Boolean));
@@ -1307,208 +1561,39 @@ export default function ProjectView() {
       }
     }
 
-    // Save to Supabase asynchronously with live saveStatus notification
+    const existingPending = pendingTabSaveRef.current[key];
+    pendingTabSaveRef.current[key] = {
+      tabKey: key,
+      activeTabSnap: activeTab,
+      previousBlocks: existingPending ? existingPending.previousBlocks : previousBlocks,
+      newBlocks,
+      removedUuids: Array.from(new Set([...(existingPending?.removedUuids || []), ...removedUuids])),
+      removedSectionIds: Array.from(new Set([...(existingPending?.removedSectionIds || []), ...removedSectionIds])),
+      metaChanged: Boolean(existingPending?.metaChanged || metaChanged),
+      updatedMeta: metaChanged ? updatedMeta : (existingPending?.updatedMeta || updatedMeta),
+      shiftedDisabledMap: shiftedDisabledMap || existingPending?.shiftedDisabledMap || null,
+      shiftedStatusMap: shiftedStatusMap || existingPending?.shiftedStatusMap || null
+    };
+
+    const isStructural =
+      removedUuids.length > 0 ||
+      removedSectionIds.length > 0 ||
+      idShiftPairs.length > 0 ||
+      previousBlocks.map(b => `${b.id}:${b.title}`).join('|') !== newBlocks.map(b => `${b.id}:${b.title}`).join('|');
+
     setSaveStatus('saving');
-    try {
-      // 1. Delete ONLY explicitly removed sections (by doc_section UUID when available so shifted siblings are not deleted)
-      if (removedUuids.length > 0) {
-        const { error: delUuidErr } = await supabase
-          .from('document_sections')
-          .delete()
-          .eq('project_id', id)
-          .in('doc_section', removedUuids);
-        if (delUuidErr) throw delUuidErr;
-      }
-      if (removedSectionIds.length > 0) {
-        const { error: delIdErr } = await supabase
-          .from('document_sections')
-          .delete()
-          .eq('project_id', id)
-          .eq('section_type', key)
-          .in('section_id', removedSectionIds);
-        if (delIdErr) throw delIdErr;
-      }
-
-      // 2. Save existing & newly added sections without overwriting existing created_by / is_default ownership
-      const prevByUuid = new Map(
-        previousBlocks.filter(b => b.docSectionUuid).map(b => [b.docSectionUuid, b])
-      );
-      const renamedBlocks = newBlocks.filter(
-        b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id !== b.id
-      );
-
-      // Park & renumber shifted sections in two atomic batch upserts (~20x faster than sequential per-row updates)
-      if (renamedBlocks.length > 0) {
-        const parkPayload = renamedBlocks.map(rb => ({
-          doc_section: rb.docSectionUuid,
-          project_id: id,
-          section_type: key,
-          section_id: `__tmp_${rb.docSectionUuid}`,
-          title: rb.title,
-          content: rb.content || ''
-        }));
-        const { error: parkErr } = await supabase
-          .from('document_sections')
-          .upsert(parkPayload, { onConflict: 'doc_section' });
-        if (parkErr) throw parkErr;
-
-        const renamePayload = renamedBlocks.map(rb => ({
-          doc_section: rb.docSectionUuid,
-          project_id: id,
-          section_type: key,
-          section_id: rb.id,
-          title: rb.title,
-          content: rb.content || ''
-        }));
-        const { error: renameErr } = await supabase
-          .from('document_sections')
-          .upsert(renamePayload, { onConflict: 'doc_section' });
-        if (renameErr) throw renameErr;
-      }
-
-      const existingUnrenamed = newBlocks.filter(
-        b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id === b.id
-      );
-      const newBlocksToSave = newBlocks.filter(b => !b.docSectionUuid);
-
-      const dbSectionsMap = {};
-      renamedBlocks.forEach(rb => {
-        dbSectionsMap[rb.id] = rb.docSectionUuid;
-      });
-
-      if (existingUnrenamed.length > 0) {
-        const existingPayload = existingUnrenamed.map(b => ({
-          project_id: id,
-          section_type: key,
-          section_id: b.id,
-          title: b.title,
-          content: b.content || ''
-        }));
-        const { data: upsertedExisting, error: existingErr } = await supabase
-          .from('document_sections')
-          .upsert(existingPayload, { onConflict: 'project_id,section_type,section_id' })
-          .select('doc_section, section_id');
-        if (existingErr) throw existingErr;
-        (upsertedExisting || []).forEach(s => {
-          dbSectionsMap[s.section_id] = s.doc_section;
-        });
-      }
-
-      if (newBlocksToSave.length > 0) {
-        const newPayloadWithMeta = newBlocksToSave.map(b => ({
-          project_id: id,
-          section_type: key,
-          section_id: b.id,
-          title: b.title,
-          content: b.content || '',
-          created_by: b.createdById || user?.id || null,
-          is_default: isBlockDefault(activeTab, b)
-        }));
-        let { data: upsertedNew, error: newErr } = await supabase
-          .from('document_sections')
-          .upsert(newPayloadWithMeta, { onConflict: 'project_id,section_type,section_id' })
-          .select('doc_section, section_id');
-
-        if (newErr && (String(newErr.message || '').includes('created_by') || String(newErr.message || '').includes('is_default') || newErr.code === 'PGRST204')) {
-          const fallbackPayload = newBlocksToSave.map(b => ({
-            project_id: id,
-            section_type: key,
-            section_id: b.id,
-            title: b.title,
-            content: b.content || ''
-          }));
-          const retry = await supabase
-            .from('document_sections')
-            .upsert(fallbackPayload, { onConflict: 'project_id,section_type,section_id' })
-            .select('doc_section, section_id');
-          upsertedNew = retry.data;
-          newErr = retry.error;
-        }
-        if (newErr) throw newErr;
-        (upsertedNew || []).forEach(s => {
-          dbSectionsMap[s.section_id] = s.doc_section;
-        });
-
-        // Attach newly assigned docSectionUuid back into state so future edits/deletes know exact UUIDs
-        if ((upsertedNew || []).length > 0) {
-          const syncedBlocks = newBlocks.map(b =>
-            !b.docSectionUuid && dbSectionsMap[b.id]
-              ? { ...b, docSectionUuid: dbSectionsMap[b.id] }
-              : b
-          );
-          setTabBlocks(prev => (prev === newBlocks ? syncedBlocks : prev));
-          setProjectBlocks(prev => (prev[key] === newBlocks ? { ...prev, [key]: syncedBlocks } : prev));
-          updateCachedWorkspace(prev => ({
-            ...prev,
-            projectBlocks: { ...(prev.projectBlocks || {}), [key]: syncedBlocks }
-          }));
-        }
-      }
-
-      // 3. Save requirements: Delete all for this project and key, then insert current
-      const { error: deleteReqError } = await supabase
-        .from('requirements')
-        .delete()
-        .eq('project_id', id)
-        .eq('section_type', key);
-
-      if (deleteReqError) throw deleteReqError;
-
-      const reqsToInsert = newBlocks.flatMap(b => {
-        const sectionUuid = dbSectionsMap[b.id];
-        return (b.requirements || []).map(r => ({
-          project_id: id,
-          section_type: key,
-          section_id: sectionUuid,
-          req_id: r.reqId,
-          description: r.description,
-          priority: r.priority || 'Medium',
-          v_and_v: r.vv || '',
-          linkage: r.linkage || ''
-        }));
-      }).filter(r => r.section_id);
-
-      if (reqsToInsert.length > 0) {
-        const { error: reqError } = await supabase
-          .from('requirements')
-          .insert(reqsToInsert);
-        if (reqError) throw reqError;
-      }
-
-      const persistGuidanceMap = async (setupKey, mapObj) => {
-        await supabase
-          .from('document_setup')
-          .delete()
-          .eq('project_id', id)
-          .eq('entry_type', 'Guidance')
-          .eq('key', setupKey);
-
-        await supabase
-          .from('document_setup')
-          .insert([{
-            project_id: id,
-            entry_type: 'Guidance',
-            key: setupKey,
-            value: JSON.stringify(mapObj)
-          }]);
-      };
-
-      // Persist custom sections metadata and shifted disabled/status keys
-      if (metaChanged) {
-        await persistGuidanceMap('__CUSTOM_SECTIONS_META__', updatedMeta);
-      }
-      if (shiftedDisabledMap) {
-        await persistGuidanceMap('__DISABLED_SECTIONS__', shiftedDisabledMap);
-      }
-      if (shiftedStatusMap) {
-        await persistGuidanceMap('__SECTION_STATUS__', shiftedStatusMap);
-      }
-
-      notifySaveSuccess();
-    } catch (err) {
-      console.error('Error persisting tab blocks to database:', err);
-      setSaveStatus('error');
+    if (isStructural) {
+      return flushTabSave(key);
     }
+
+    if (tabSaveTimerRef.current[key]) {
+      clearTimeout(tabSaveTimerRef.current[key]);
+    }
+    return new Promise((resolve) => {
+      tabSaveTimerRef.current[key] = setTimeout(() => {
+        flushTabSave(key).then(resolve, resolve);
+      }, 280);
+    });
   };
 
   // Task 1 & 2: Manual Save Trigger & Ctrl+S Keyboard Shortcut
@@ -1517,7 +1602,11 @@ export default function ProjectView() {
     try {
       const key = mapToBlockKey(activeTab);
       if (['BusinessRS', 'StakeholderRS', 'SystemRS', 'SoftwareRS'].includes(key) && tabBlocks) {
-        await handleUpdateTabBlocks(tabBlocks);
+        if (pendingTabSaveRef.current[key]) {
+          await flushTabSave(key);
+        } else {
+          await handleUpdateTabBlocks(tabBlocks);
+        }
       } else if (activeTab === 'Project Details') {
         if (docMeta) await saveDocMeta(docMeta);
         if (revisionHistory) await saveRevisionHistory(revisionHistory);

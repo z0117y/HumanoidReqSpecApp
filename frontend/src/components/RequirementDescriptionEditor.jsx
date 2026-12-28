@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useRef, useMemo, useState, useEffect } from 'react';
 import RequirementAIBadge from './RequirementAIBadge';
 import { useAIAudit } from '../context/AIAuditContext';
 
@@ -20,7 +20,70 @@ export default function RequirementDescriptionEditor({
   const backdropRef = useRef(null);
   const textareaRef = useRef(null);
 
-  const value = requirement?.description || '';
+  const propValue = requirement?.description || '';
+  const [localValue, setLocalValue] = useState(propValue);
+  const lastEmittedRef = useRef(propValue);
+  const latestLocalRef = useRef(propValue);
+  const onChangeRef = useRef(onChange);
+  const debounceTimerRef = useRef(null);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  // Sync external updates (e.g., AI rewrite or section switch) without interrupting active typing
+  useEffect(() => {
+    if (propValue !== lastEmittedRef.current) {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      lastEmittedRef.current = propValue;
+      latestLocalRef.current = propValue;
+      setLocalValue(propValue);
+    }
+  }, [propValue, requirement?.reqId]);
+
+  const flushPendingChange = () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      const valToCommit = latestLocalRef.current;
+      if (valToCommit !== lastEmittedRef.current) {
+        lastEmittedRef.current = valToCommit;
+        onChangeRef.current?.(valToCommit);
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+        const valToCommit = latestLocalRef.current;
+        if (valToCommit !== lastEmittedRef.current) {
+          lastEmittedRef.current = valToCommit;
+          onChangeRef.current?.(valToCommit);
+        }
+      }
+    };
+  }, []);
+
+  const handleTextChange = (e) => {
+    if (readOnly) return;
+    const nextVal = e.target.value;
+    latestLocalRef.current = nextVal;
+    setLocalValue(nextVal);
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      lastEmittedRef.current = nextVal;
+      onChangeRef.current?.(nextVal);
+    }, 180);
+  };
+
+  const value = localValue;
   const cachedAudit = getAuditResult(projectId, sectionId, requirement?.reqId);
 
   // Extract all flagged words from audit issues
@@ -91,7 +154,8 @@ export default function RequirementDescriptionEditor({
       <textarea
         ref={textareaRef}
         value={value}
-        onChange={(e) => !readOnly && onChange(e.target.value)}
+        onChange={handleTextChange}
+        onBlur={flushPendingChange}
         readOnly={readOnly}
         onScroll={handleScroll}
         placeholder={readOnly ? 'Section in read-only mode...' : 'Requirement description...'}

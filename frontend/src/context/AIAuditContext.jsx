@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
 const AIAuditContext = createContext(null);
 
@@ -27,7 +27,7 @@ export function AIAuditProvider({ children }) {
   const [isCopilotOpen, setIsCopilotOpen] = useState(false);
   const [copilotInitialTab, setCopilotInitialTab] = useState('chat');
 
-  const saveAuditResult = ({ projectId, sectionId, sectionTitle, requirement, auditData }) => {
+  const saveAuditResult = useCallback(({ projectId, sectionId, sectionTitle, requirement, auditData }) => {
     if (!requirement?.reqId) return;
     const pid = projectId || 'default';
     const key = `${pid}:${sectionId}:${requirement.reqId}`;
@@ -46,26 +46,27 @@ export function AIAuditProvider({ children }) {
         timestamp: Date.now()
       }
     }));
-  };
+  }, []);
 
-  const getAuditResult = (projectId, sectionId, reqId) => {
+  const getAuditResult = useCallback((projectId, sectionId, reqId) => {
     const pid = projectId || 'default';
     const key = `${pid}:${sectionId}:${reqId}`;
     return auditMap[key]?.auditData || null;
-  };
+  }, [auditMap]);
 
-  const removeAuditResult = (projectId, sectionId, reqId) => {
+  const removeAuditResult = useCallback((projectId, sectionId, reqId) => {
     const pid = projectId || 'default';
     const key = `${pid}:${sectionId}:${reqId}`;
     setAuditMap(prev => {
+      if (!(key in prev)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
     });
-  };
+  }, []);
 
   // Synchronize audits with active project blocks and permanently purge stale/deleted/corrected issues
-  const syncAuditsWithBlocks = (projectId, projectBlocks) => {
+  const syncAuditsWithBlocks = useCallback((projectId, projectBlocks) => {
     if (!projectBlocks || typeof projectBlocks !== 'object') return;
     const pid = projectId || 'default';
 
@@ -89,7 +90,6 @@ export function AIAuditProvider({ children }) {
         const blockReqKey = `${item.sectionId}:${item.reqId}`;
         const activeReq = activeReqsMap[blockReqKey] || activeReqsById[item.reqId];
 
-        // 1. Stale if requirement was deleted from the document
         if (!activeReq) {
           delete next[key];
           hasChanges = true;
@@ -98,21 +98,18 @@ export function AIAuditProvider({ children }) {
 
         const currentDesc = (activeReq.description || '').trim();
 
-        // 2. Stale if requirement description was cleared or deleted
         if (!currentDesc || currentDesc.length < 5) {
           delete next[key];
           hasChanges = true;
           return;
         }
 
-        // 3. Stale if sentence was edited/corrected and no longer matches old flagged sentence
         if (item.description && currentDesc !== (item.description || '').trim()) {
           delete next[key];
           hasChanges = true;
           return;
         }
 
-        // 4. Stale if user applied recommended rewrite fix
         if (item.auditData?.suggestedRewrite && currentDesc === (item.auditData.suggestedRewrite || '').trim()) {
           delete next[key];
           hasChanges = true;
@@ -121,10 +118,10 @@ export function AIAuditProvider({ children }) {
 
       return hasChanges ? next : prev;
     });
-  };
+  }, []);
 
-  // Get all active issues across all sections for a given project (dynamically pruning stale/deleted ones)
-  const getProjectIssues = (projectId, projectBlocks = null) => {
+  // Get all active issues across all sections for a given project
+  const getProjectIssues = useCallback((projectId, projectBlocks = null) => {
     const pid = projectId || 'default';
 
     let activeReqsMap = null;
@@ -147,45 +144,58 @@ export function AIAuditProvider({ children }) {
       const issues = item.auditData?.issues || [];
       if (issues.length === 0) return false;
 
-      // When blocks are provided, only return issue if requirement still exists and description has NOT been edited/corrected
       if (activeReqsMap) {
         const activeReq = activeReqsMap[`${item.sectionId}:${item.reqId}`] || activeReqsById[item.reqId];
-        if (!activeReq) return false; // Deleted!
+        if (!activeReq) return false;
         const currentDesc = (activeReq.description || '').trim();
-        if (!currentDesc || currentDesc.length < 5) return false; // Erased!
-        if (item.description && currentDesc !== (item.description || '').trim()) return false; // Corrected/changed!
-        if (item.auditData?.suggestedRewrite && currentDesc === (item.auditData.suggestedRewrite || '').trim()) return false; // Fix applied!
+        if (!currentDesc || currentDesc.length < 5) return false;
+        if (item.description && currentDesc !== (item.description || '').trim()) return false;
+        if (item.auditData?.suggestedRewrite && currentDesc === (item.auditData.suggestedRewrite || '').trim()) return false;
       }
 
       return true;
     });
-  };
+  }, [auditMap]);
 
-  const clearProjectAudits = (projectId) => {
+  const clearProjectAudits = useCallback((projectId) => {
     const pid = projectId || 'default';
     setAuditMap(prev => {
+      let hasChanges = false;
       const next = {};
       Object.entries(prev).forEach(([k, v]) => {
         if (v.projectId !== pid) next[k] = v;
+        else hasChanges = true;
       });
-      return next;
+      return hasChanges ? next : prev;
     });
-  };
+  }, []);
+
+  const contextValue = useMemo(() => ({
+    auditMap,
+    saveAuditResult,
+    getAuditResult,
+    removeAuditResult,
+    getProjectIssues,
+    clearProjectAudits,
+    syncAuditsWithBlocks,
+    isCopilotOpen,
+    setIsCopilotOpen,
+    copilotInitialTab,
+    setCopilotInitialTab
+  }), [
+    auditMap,
+    saveAuditResult,
+    getAuditResult,
+    removeAuditResult,
+    getProjectIssues,
+    clearProjectAudits,
+    syncAuditsWithBlocks,
+    isCopilotOpen,
+    copilotInitialTab
+  ]);
 
   return (
-    <AIAuditContext.Provider value={{
-      auditMap,
-      saveAuditResult,
-      getAuditResult,
-      removeAuditResult,
-      getProjectIssues,
-      clearProjectAudits,
-      syncAuditsWithBlocks,
-      isCopilotOpen,
-      setIsCopilotOpen,
-      copilotInitialTab,
-      setCopilotInitialTab
-    }}>
+    <AIAuditContext.Provider value={contextValue}>
       {children}
     </AIAuditContext.Provider>
   );
@@ -194,7 +204,6 @@ export function AIAuditProvider({ children }) {
 export const useAIAudit = () => {
   const context = useContext(AIAuditContext);
   if (!context) {
-    // Graceful fallback dummy if rendered outside provider
     return {
       auditMap: {},
       saveAuditResult: () => {},
@@ -202,6 +211,7 @@ export const useAIAudit = () => {
       removeAuditResult: () => {},
       getProjectIssues: () => [],
       clearProjectAudits: () => {},
+      syncAuditsWithBlocks: () => {},
       isCopilotOpen: false,
       setIsCopilotOpen: () => {},
       copilotInitialTab: 'chat',
