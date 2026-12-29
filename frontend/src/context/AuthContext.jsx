@@ -194,7 +194,7 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (!resolvedEmail) {
-        throw new Error('Username not found. Please register or check your spelling.');
+        throw new Error('Invalid login credentials');
       }
       email = resolvedEmail;
     }
