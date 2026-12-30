@@ -25,6 +25,7 @@ router.get('/status', (req, res) => {
 
   let activeMode = 'offline_heuristic';
   if (status.geminiPrimary) activeMode = 'gemini-2.5-flash';
+  else if (status.groq) activeMode = (process.env.GROQ_MODEL || 'openai/gpt-oss-120b').trim();
   else if (status.grok) activeMode = 'grok-2-latest';
   else if (status.openai) activeMode = 'gpt-4o-mini';
 
@@ -34,6 +35,7 @@ router.get('/status', (req, res) => {
     activeMode,
     hasGeminiKey: status.geminiPrimary,
     hasGeminiBackupKey: status.geminiBackup,
+    hasGroqKey: status.groq,
     hasGrokKey: status.grok,
     hasOpenAiKey: status.openai,
     activeProviderCount: status.activeChainCount,

@@ -12,6 +12,66 @@
 const { GoogleGenAI } = require('@google/genai');
 const OpenAI = require('openai');
 
+// Blank left in a rewrite for the user to fill in. The AI cannot know the project's real value.
+const VALUE_PLACEHOLDER = '[value]';
+
+const NUMBER_PATTERN = /\d+(?:,\d{3})*(?:\.\d+)?/g;
+const toNumber = (text) => parseFloat(text.replace(/,/g, ''));
+const NUMBER_WORDS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10
+};
+
+/**
+ * Replaces every number in the rewrite that is not in the original requirement with [value].
+ * Numbers that belong to a name are kept, such as ROS2, SYR_1 or ISO 13482.
+ */
+function blankInventedValues(originalText, rewriteText) {
+  if (!rewriteText || typeof rewriteText !== 'string') return rewriteText;
+  const original = String(originalText || '');
+
+  const allowed = new Set((original.match(NUMBER_PATTERN) || []).map(toNumber));
+  Object.entries(NUMBER_WORDS).forEach(([word, value]) => {
+    if (new RegExp(`\\b${word}\\b`, 'i').test(original)) allowed.add(value);
+  });
+
+  return rewriteText.replace(NUMBER_PATTERN, (match, offset, whole) => {
+    const before = whole.slice(0, offset);
+    const isPartOfName = /[A-Za-z_]-?$/.test(before);
+    const isStandardNumber = /\b(?:ISO|IEC|IEEE|ANSI|EN)[A-Z\d\s/:.-]*$/.test(before);
+    if (isPartOfName || isStandardNumber || allowed.has(toNumber(match))) return match;
+    return VALUE_PLACEHOLDER;
+  });
+}
+
+/**
+ * A rewrite is only safe to offer when it keeps every number the user wrote
+ * and has no leftover template text such as [Sub-system].
+ */
+function isSafeRewrite(originalText, rewriteText) {
+  if (!rewriteText || typeof rewriteText !== 'string') return false;
+  const rewriteNumbers = new Set((rewriteText.match(NUMBER_PATTERN) || []).map(toNumber));
+  const keepsNumbers = (String(originalText || '').match(NUMBER_PATTERN) || [])
+    .every(number => rewriteNumbers.has(toNumber(number)));
+  const hasTemplateText = /\[(?!value\])[^\]]*\]/i.test(rewriteText);
+  return keepsNumbers && !hasTemplateText;
+}
+
+/**
+ * Cleans an online AI answer before it is returned to the website
+ */
+function finaliseAudit(parsed, requirement) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('AI returned an unreadable answer');
+  }
+  const original = requirement?.description;
+  const rewrite = blankInventedValues(original, parsed.suggestedRewrite);
+  return {
+    ...parsed,
+    issues: Array.isArray(parsed.issues) ? parsed.issues : [],
+    suggestedRewrite: isSafeRewrite(original, rewrite) ? rewrite : ''
+  };
+}
+
 // Heuristic Fallback Engine (Offline / Safe Mode)
 function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelines, parentCandidates = [] }) {
   const desc = (requirement?.description || '').trim();
@@ -148,10 +208,10 @@ function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelin
   if (issues.length > 0 && desc.length > 0) {
     let clean = desc
       .replace(/\bshould\b/gi, 'shall')
-      .replace(/\bmove fast\b/gi, 'achieve a nominal forward walking velocity of ≥ 1.0 m/s')
-      .replace(/\buser-friendly\b/gi, 'interactive with visual and auditory feedback')
-      .replace(/\brobust\b/gi, 'operational with MTBF ≥ 500 hours')
-      .replace(/\bapproximately\b/gi, 'within a tolerance of ±5%');
+      .replace(/\bmove fast\b/gi, 'move at a speed of at least [value] m/s')
+      .replace(/\buser-friendly\b/gi, 'usable without help by at least [value]% of users')
+      .replace(/\brobust\b/gi, 'operational with a mean time between failures of at least [value] hours')
+      .replace(/\bapproximately\b/gi, 'within a tolerance of ±[value]%');
 
     if (!/\bshall\b/i.test(clean)) {
       clean = clean.replace(/^(the\s+[^]+?\s+)(is|will|must|should|can)/i, '$1shall');
@@ -160,12 +220,10 @@ function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelin
   }
 
   const isCompliant = issues.length === 0;
-  const healthScore = Math.max(20, 100 - (issues.length * 25));
 
   return {
     provider: 'heuristic_fallback',
     isCompliant,
-    healthScore,
     issues,
     suggestedRewrite,
     suggestedVnV,
@@ -204,27 +262,71 @@ function parseJsonSafely(text) {
 }
 
 /**
+ * Shared OpenAI-compatible client caller (handles Groq, xAI Grok, and OpenAI)
+ */
+async function callOpenAICompatible({ candidate, systemPrompt, userPrompt, jsonMode = false, temperature = 0.2 }) {
+  const client = new OpenAI({
+    apiKey: candidate.key,
+    ...(candidate.baseURL ? { baseURL: candidate.baseURL } : {})
+  });
+  const payload = {
+    model: candidate.model || 'gpt-4o-mini',
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt }
+    ],
+    temperature
+  };
+  if (jsonMode) {
+    payload.response_format = { type: 'json_object' };
+  }
+  const completion = await client.chat.completions.create(payload);
+  return completion.choices[0].message.content;
+}
+
+/**
+ * Resolves configured Groq and optional xAI Grok keys.
+ * A `gsk_` key placed in GROK_API_KEY is treated automatically as Groq.
+ */
+function resolveSecondaryKeys() {
+  const rawGroq = (process.env.GROQ_API_KEY || '').trim();
+  const rawGroqBackup = (process.env.GROQ_API_KEY_BACKUP || '').trim();
+  const rawLegacyGrok = (process.env.GROK_API_KEY || '').trim();
+  const rawLegacyGrokBackup = (process.env.GROK_API_KEY_BACKUP || '').trim();
+  const rawXai = (process.env.XAI_API_KEY || '').trim();
+
+  const groqPrimary = rawGroq || (rawLegacyGrok.startsWith('gsk_') ? rawLegacyGrok : '');
+  const groqBackup = rawGroqBackup || (rawLegacyGrokBackup.startsWith('gsk_') ? rawLegacyGrokBackup : '');
+  const grokPrimary = rawXai || (!rawLegacyGrok.startsWith('gsk_') ? rawLegacyGrok : '');
+  const grokBackup = !rawLegacyGrokBackup.startsWith('gsk_') ? rawLegacyGrokBackup : '';
+
+  return { groqPrimary, groqBackup, grokPrimary, grokBackup };
+}
+
+/**
  * Builds the prioritized chain of AI providers and fallback keys
  */
 function getFailoverChain(runtimeProvider, runtimeApiKey) {
   const preferred = runtimeProvider || process.env.AI_PROVIDER || 'gemini';
+  const groqModel = (process.env.GROQ_MODEL || 'openai/gpt-oss-120b').trim();
   const geminiPrimary = process.env.GEMINI_API_KEY;
   const geminiBackup = process.env.GEMINI_API_KEY_BACKUP || process.env.GEMINI_API_KEY_2;
-  const grokKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY;
-  const grokBackup = process.env.GROK_API_KEY_BACKUP;
+  const { groqPrimary, groqBackup, grokPrimary, grokBackup } = resolveSecondaryKeys();
   const openAiKey = process.env.OPENAI_API_KEY;
 
   const candidates = [];
 
   // If user provided a specific runtime key in request, try it first
   if (runtimeApiKey && runtimeApiKey.trim()) {
-    const type = runtimeProvider || 'gemini';
+    const trimmedKey = runtimeApiKey.trim();
+    const rawType = runtimeProvider || (trimmedKey.startsWith('gsk_') ? 'groq' : 'gemini');
+    const type = rawType === 'grok' && trimmedKey.startsWith('gsk_') ? 'groq' : rawType;
     candidates.push({
       type,
-      key: runtimeApiKey.trim(),
+      key: trimmedKey,
       label: `Runtime ${type.toUpperCase()} Key`,
-      baseURL: type === 'grok' ? 'https://api.x.ai/v1' : undefined,
-      model: type === 'grok' ? 'grok-2-latest' : (type === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash')
+      baseURL: type === 'groq' ? 'https://api.groq.com/openai/v1' : (type === 'grok' ? 'https://api.x.ai/v1' : undefined),
+      model: type === 'groq' ? groqModel : (type === 'grok' ? 'grok-2-latest' : (type === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'))
     });
   }
 
@@ -241,16 +343,30 @@ function getFailoverChain(runtimeProvider, runtimeApiKey) {
       model: 'gemini-2.5-flash',
       label: 'Google Gemini (Backup Key)'
     } : null,
-    grok_primary: grokKey ? {
+    groq_primary: groqPrimary ? {
+      type: 'groq',
+      key: groqPrimary,
+      baseURL: 'https://api.groq.com/openai/v1',
+      model: groqModel,
+      label: 'Groq (Primary Key)'
+    } : null,
+    groq_backup: groqBackup ? {
+      type: 'groq',
+      key: groqBackup,
+      baseURL: 'https://api.groq.com/openai/v1',
+      model: groqModel,
+      label: 'Groq (Backup Key)'
+    } : null,
+    grok_primary: grokPrimary ? {
       type: 'grok',
-      key: grokKey.trim(),
+      key: grokPrimary,
       baseURL: 'https://api.x.ai/v1',
       model: 'grok-2-latest',
       label: 'xAI Grok (Primary Key)'
     } : null,
     grok_backup: grokBackup ? {
       type: 'grok',
-      key: grokBackup.trim(),
+      key: grokBackup,
       baseURL: 'https://api.x.ai/v1',
       model: 'grok-2-latest',
       label: 'xAI Grok (Backup Key)'
@@ -264,21 +380,32 @@ function getFailoverChain(runtimeProvider, runtimeApiKey) {
   };
 
   // Prioritize based on preferred provider
-  if (preferred === 'grok') {
+  if (preferred === 'groq' || preferred === 'grop') {
+    if (pool.groq_primary) candidates.push(pool.groq_primary);
+    if (pool.groq_backup) candidates.push(pool.groq_backup);
+    if (pool.gemini_primary) candidates.push(pool.gemini_primary);
+    if (pool.gemini_backup) candidates.push(pool.gemini_backup);
+    if (pool.grok_primary) candidates.push(pool.grok_primary);
+    if (pool.openai) candidates.push(pool.openai);
+  } else if (preferred === 'grok') {
     if (pool.grok_primary) candidates.push(pool.grok_primary);
     if (pool.grok_backup) candidates.push(pool.grok_backup);
+    if (pool.groq_primary) candidates.push(pool.groq_primary);
     if (pool.gemini_primary) candidates.push(pool.gemini_primary);
     if (pool.gemini_backup) candidates.push(pool.gemini_backup);
     if (pool.openai) candidates.push(pool.openai);
   } else if (preferred === 'openai' || preferred === 'gpt') {
     if (pool.openai) candidates.push(pool.openai);
+    if (pool.groq_primary) candidates.push(pool.groq_primary);
     if (pool.grok_primary) candidates.push(pool.grok_primary);
     if (pool.gemini_primary) candidates.push(pool.gemini_primary);
     if (pool.gemini_backup) candidates.push(pool.gemini_backup);
   } else {
-    // Default: Gemini primary -> Gemini backup -> Grok -> OpenAI
+    // Default: Gemini primary -> Gemini backup -> Groq -> xAI Grok -> OpenAI
     if (pool.gemini_primary) candidates.push(pool.gemini_primary);
     if (pool.gemini_backup) candidates.push(pool.gemini_backup);
+    if (pool.groq_primary) candidates.push(pool.groq_primary);
+    if (pool.groq_backup) candidates.push(pool.groq_backup);
     if (pool.grok_primary) candidates.push(pool.grok_primary);
     if (pool.grok_backup) candidates.push(pool.grok_backup);
     if (pool.openai) candidates.push(pool.openai);
@@ -326,13 +453,16 @@ Evaluate against IEEE 29148 criteria:
    - If a requirement describes high-level business ROI or profit in Section 5 or 6, flag it with issue type "level_mismatch" and recommend Section 3 (Business Requirements Specification).
    - If a requirement conflates multiple levels into one statement ("fits no single level", e.g., combining business ROI with a specific software algorithm in one sentence), flag it with issue type "level_mismatch", explain that it spans multiple levels, and recommend decomposing it into separate requirements at the respective levels.
    - When compliant with the current level, set suggestedLevel to null and levelFitStatus to "Fits Current Level".
-4. EARS Syntax Rewrite: Rewrite the requirement into formal EARS syntax ("The [Sub-system] shall [action] [under conditions/triggers]") with explicit quantitative bounds.
+4. EARS Syntax Rewrite: Rewrite the requirement into one formal EARS sentence that uses "shall". Keep the same subject, action and conditions as the user wrote. Return only the sentence, with no template words in brackets. If the requirement has no vague word, return it unchanged.
+   RULE FOR VALUES: You do not know the real values of this project, so never make up a number.
+   - Copy every number and unit that the user wrote exactly. Never replace a number that is already there with ${VALUE_PLACEHOLDER}.
+   - Where a vague word needs a number, write ${VALUE_PLACEHOLDER} in its place, followed by a suitable unit. Example: "shall move fast" becomes "shall move at a speed of at least ${VALUE_PLACEHOLDER} m/s".
+   - Use ${VALUE_PLACEHOLDER} only to replace a vague word. Do not add tolerances, test conditions or other limits that the user did not write.
 5. Traceability Link: Suggest the most appropriate parent requirement ID from the provided parent candidates. CRITICAL HIERARCHY RULE: Business Requirements (BR_ prefix or Section 3) are the ROOT level of the specification hierarchy and NEVER have parent requirements. NEVER suggest a parent link for a BR requirement, and NEVER flag a BR requirement as an orphan.
 
 Return STRICT JSON ONLY matching this format:
 {
   "isCompliant": boolean,
-  "healthScore": number (0 to 100),
   "issues": [
     {
       "type": "ambiguity" | "vv_mismatch" | "orphan_warning" | "completeness" | "level_mismatch",
@@ -380,47 +510,22 @@ Provide the audit results in JSON.`;
         const parsed = parseJsonSafely(response.text);
         return {
           provider: `${candidate.model} (${candidate.label})`,
-          ...parsed
+          ...finaliseAudit(parsed, requirement)
         };
       }
 
-      if (candidate.type === 'grok') {
-        const grok = new OpenAI({
-          apiKey: candidate.key,
-          baseURL: candidate.baseURL || 'https://api.x.ai/v1'
-        });
-        const completion = await grok.chat.completions.create({
-          model: candidate.model || 'grok-2-latest',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
+      if (candidate.type === 'groq' || candidate.type === 'grok' || candidate.type === 'openai') {
+        const raw = await callOpenAICompatible({
+          candidate,
+          systemPrompt,
+          userPrompt,
+          jsonMode: candidate.type === 'groq' || candidate.type === 'openai',
           temperature: 0.2
         });
-
-        const parsed = parseJsonSafely(completion.choices[0].message.content);
+        const parsed = parseJsonSafely(raw);
         return {
           provider: `${candidate.model} (${candidate.label})`,
-          ...parsed
-        };
-      }
-
-      if (candidate.type === 'openai') {
-        const openai = new OpenAI({ apiKey: candidate.key });
-        const completion = await openai.chat.completions.create({
-          model: candidate.model || 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.2
-        });
-
-        const parsed = parseJsonSafely(completion.choices[0].message.content);
-        return {
-          provider: `${candidate.model} (${candidate.label})`,
-          ...parsed
+          ...finaliseAudit(parsed, requirement)
         };
       }
     } catch (err) {
@@ -562,38 +667,15 @@ Synthesize a high-precision, publication-grade revision changelog conforming to 
         };
       }
 
-      if (candidate.type === 'grok') {
-        const grok = new OpenAI({
-          apiKey: candidate.key,
-          baseURL: candidate.baseURL || 'https://api.x.ai/v1'
-        });
-        const completion = await grok.chat.completions.create({
-          model: candidate.model || 'grok-2-latest',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
+      if (candidate.type === 'groq' || candidate.type === 'grok' || candidate.type === 'openai') {
+        const raw = await callOpenAICompatible({
+          candidate,
+          systemPrompt,
+          userPrompt,
+          jsonMode: candidate.type === 'groq' || candidate.type === 'openai',
           temperature: 0.2
         });
-        const parsed = parseJsonSafely(completion.choices[0].message.content);
-        return {
-          provider: `${candidate.model} (${candidate.label})`,
-          ...parsed
-        };
-      }
-
-      if (candidate.type === 'openai') {
-        const openai = new OpenAI({ apiKey: candidate.key });
-        const completion = await openai.chat.completions.create({
-          model: candidate.model || 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.2
-        });
-        const parsed = parseJsonSafely(completion.choices[0].message.content);
+        const parsed = parseJsonSafely(raw);
         return {
           provider: `${candidate.model} (${candidate.label})`,
           ...parsed
@@ -618,19 +700,26 @@ Synthesize a high-precision, publication-grade revision changelog conforming to 
 function getFailoverStatus() {
   const geminiPrimary = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
   const geminiBackup = Boolean(process.env.GEMINI_API_KEY_BACKUP || process.env.GEMINI_API_KEY_2);
-  const grok = Boolean((process.env.GROK_API_KEY && process.env.GROK_API_KEY.trim()) || (process.env.XAI_API_KEY && process.env.XAI_API_KEY.trim()));
+  const { groqPrimary, groqBackup, grokPrimary, grokBackup } = resolveSecondaryKeys();
+  const groq = Boolean(groqPrimary || groqBackup);
+  const grok = Boolean(grokPrimary || grokBackup);
   const openai = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim());
 
   return {
     geminiPrimary,
     geminiBackup,
+    groq,
     grok,
     openai,
-    activeChainCount: [geminiPrimary, geminiBackup, grok, openai].filter(Boolean).length
+    activeChainCount: [geminiPrimary, geminiBackup, groq, grok, openai].filter(Boolean).length
   };
 }
 
 module.exports = {
+  VALUE_PLACEHOLDER,
+  blankInventedValues,
+  isSafeRewrite,
+  callOpenAICompatible,
   generateStructuredAudit,
   runHeuristicEvaluation,
   generateChangelogSummary,

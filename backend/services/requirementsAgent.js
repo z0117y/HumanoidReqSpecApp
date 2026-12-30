@@ -7,7 +7,7 @@
  * ============================================================================
  */
 
-const { generateStructuredAudit, generateChangelogSummary, getFailoverChain } = require('./aiProvider');
+const { generateStructuredAudit, generateChangelogSummary, getFailoverChain, callOpenAICompatible, VALUE_PLACEHOLDER } = require('./aiProvider');
 const fs = require('fs');
 const path = require('path');
 
@@ -25,6 +25,9 @@ try {
 // In-Memory Result Cache (Key: hash of text + vv + section)
 const auditCache = new Map();
 const MAX_CACHE_SIZE = 500;
+
+// Safety limit for one Copilot request, far above the length of a normal section
+const MAX_SECTION_CHARS = 60000;
 
 function generateCacheKey(sectionId, requirement) {
   const desc = (requirement?.description || '').trim();
@@ -51,7 +54,6 @@ async function scanRequirement({
   if (desc.length < 5) {
     return {
       isCompliant: true,
-      healthScore: 100,
       issues: [],
       suggestedRewrite: desc,
       suggestedVnV: requirement?.vv || 'A: Inspection',
@@ -59,6 +61,26 @@ async function scanRequirement({
       suggestedLevel: null,
       levelFitStatus: 'Fits Current Level',
       explanation: 'Text too short for full specification analysis.'
+    };
+  }
+
+  // A rewrite was applied but its blank is not filled in yet, so the requirement is not complete
+  if (desc.toLowerCase().includes(VALUE_PLACEHOLDER)) {
+    return {
+      provider: 'placeholder_check',
+      isCompliant: false,
+      issues: [{
+        type: 'completeness',
+        severity: 'high',
+        flaggedWord: VALUE_PLACEHOLDER,
+        message: `Replace ${VALUE_PLACEHOLDER} with the real value for your project. The requirement will then be checked again.`
+      }],
+      suggestedRewrite: '',
+      suggestedVnV: requirement?.vv || 'A: Inspection',
+      suggestedParentLink: requirement?.linkage || '',
+      suggestedLevel: null,
+      levelFitStatus: 'Fits Current Level',
+      explanation: 'The requirement still has a blank value.'
     };
   }
 
@@ -87,6 +109,9 @@ async function scanRequirement({
     runtimeApiKey
   });
 
+  // Do not store an answer from the backup rules, so the next check can use the online AI again
+  if (result.provider === 'heuristic_fallback') return result;
+
   // Store in cache
   if (auditCache.size >= MAX_CACHE_SIZE) {
     // Evict oldest entries
@@ -111,7 +136,6 @@ async function chatCopilot({
   runtimeApiKey
 }) {
   const { GoogleGenAI } = require('@google/genai');
-  const OpenAI = require('openai');
 
   let activeGuideline = '';
   if (sectionId && guidelinesMap[sectionId]) {
@@ -119,6 +143,9 @@ async function chatCopilot({
   }
 
   const cleanNarrative = (sectionContent || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const narrativeForAI = cleanNarrative.length > MAX_SECTION_CHARS
+    ? `${cleanNarrative.slice(0, MAX_SECTION_CHARS)} (The text is cut here because it is too long. Do not report later parts as missing.)`
+    : cleanNarrative;
 
   const systemPrompt = `You are HumanoidReqSpec Copilot, an expert Requirements & Systems Engineering assistant for Humanoid Robotics conforming to ISO/IEC/IEEE 29148:2018 and ISO 13482:2014 standards.
 You assist robotics engineers in drafting, auditing, and refining BOTH Section Narrative Content (rich-text descriptions, background, operational context) and Granular Requirements Tables.
@@ -126,7 +153,7 @@ You assist robotics engineers in drafting, auditing, and refining BOTH Section N
 Current Context:
 - Section: ${sectionId || 'General'} - ${sectionTitle || 'Overview'}
 - Official Guidelines for this Section: ${activeGuideline || 'General humanoid robotics specifications.'}
-- Current Section Written Narrative: "${cleanNarrative.slice(0, 1800) || '(No narrative written yet in this section)'}"
+- Current Section Written Narrative: "${narrativeForAI || '(No narrative written yet in this section)'}"
 - Existing Requirements in Table: ${JSON.stringify(currentRequirements)}
 
 How to assist:
@@ -154,33 +181,15 @@ How to assist:
         return { reply: response.text, provider: `${candidate.model} (${candidate.label})` };
       }
 
-      if (candidate.type === 'grok') {
-        const grok = new OpenAI({
-          apiKey: candidate.key,
-          baseURL: candidate.baseURL || 'https://api.x.ai/v1'
-        });
-        const completion = await grok.chat.completions.create({
-          model: candidate.model || 'grok-2-latest',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: message }
-          ],
+      if (candidate.type === 'groq' || candidate.type === 'grok' || candidate.type === 'openai') {
+        const reply = await callOpenAICompatible({
+          candidate,
+          systemPrompt,
+          userPrompt: message,
+          jsonMode: false,
           temperature: 0.3
         });
-        return { reply: completion.choices[0].message.content, provider: `${candidate.model} (${candidate.label})` };
-      }
-
-      if (candidate.type === 'openai') {
-        const openai = new OpenAI({ apiKey: candidate.key });
-        const completion = await openai.chat.completions.create({
-          model: candidate.model || 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: message }
-          ],
-          temperature: 0.3
-        });
-        return { reply: completion.choices[0].message.content, provider: `${candidate.model} (${candidate.label})` };
+        return { reply, provider: `${candidate.model} (${candidate.label})` };
       }
     } catch (err) {
       console.warn(`[AI Failover - Copilot] ${candidate.label} error: ${err.message}. Attempting next provider...`);
@@ -189,7 +198,7 @@ How to assist:
 
   // Offline fallback answer
   return {
-    reply: `I am currently running in Offline Assistance Mode. For Section ${sectionId} (${sectionTitle}), standard IEEE 29148 recommendations dictate formulating requirements with quantifiable metrics (e.g. forward walking speed ≥ 1.0 m/s, pan-tilt head range of motion ±90° pan and ±45° tilt). Verification should be set to 'Test' for dynamic kinematic behavior. (To activate full generative answers, configure GEMINI_API_KEY, GROK_API_KEY, or OPENAI_API_KEY in backend/.env).`,
+    reply: `I am currently running in Offline Assistance Mode. For Section ${sectionId} (${sectionTitle}), standard IEEE 29148 recommendations dictate formulating requirements with quantifiable metrics (e.g. forward walking speed ≥ 1.0 m/s, pan-tilt head range of motion ±90° pan and ±45° tilt). Verification should be set to 'Test' for dynamic kinematic behavior. (To activate full generative answers, configure GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY in backend/.env).`,
     provider: 'heuristic_fallback'
   };
 }

@@ -241,6 +241,7 @@ export default function AICopilotDrawer({
   // Retrieve all documented issues across all sections (counted per flagged requirement)
   const projectIssues = getProjectIssues(projectId, projectBlocks);
   const totalIssuesCount = projectIssues.length;
+  const totalFlaggedIssues = projectIssues.reduce((sum, item) => sum + (item.auditData?.issues?.length || 0), 0);
 
   // Auto-persist conversation history to localStorage
   useEffect(() => {
@@ -420,7 +421,7 @@ export default function AICopilotDrawer({
             <div className="flex items-center gap-1.5">
               <h3 className="font-bold text-sm text-slate-800 dark:text-white">AI Copilot</h3>
               {backendStatus?.failoverEnabled && (
-                <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800" title="Automatic multi-key & Grok failover active">
+                <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800" title="Automatic multi-key & Groq failover active">
                   Auto-Failover
                 </span>
               )}
@@ -608,10 +609,10 @@ export default function AICopilotDrawer({
             <div className="flex items-center justify-between">
               <span className="font-bold text-xs uppercase tracking-wider text-indigo-700 dark:text-indigo-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4" />
-                Specification Health
+                Issues Found
               </span>
               <span className="font-extrabold text-sm text-slate-800 dark:text-white">
-                {totalIssuesCount === 0 ? '100% (Clean)' : `${Math.max(20, 100 - totalIssuesCount * 10)}%`}
+                {totalFlaggedIssues}
               </span>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -712,6 +713,12 @@ export default function AICopilotDrawer({
                       );
                     })}
                   </div>
+
+                  {item.auditData?.provider === 'heuristic_fallback' && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Basic check only. The online AI did not answer, so some issues may be missed.
+                    </p>
+                  )}
 
                   {/* Level Fit Recommendation if present */}
                   {(() => {
