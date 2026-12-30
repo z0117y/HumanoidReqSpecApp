@@ -33,6 +33,7 @@ import ReviewCommentsModal from '../components/ReviewCommentsModal';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 import { parseAuthorshipEntries, verifyAuthorshipEntries } from '../utils/profileSearch';
 import { getAuthHeaders } from '../utils/authHeaders';
+import { createSectionClaim, flattenPresenceState, getSectionLockHolder, sectionFingerprint } from '../utils/sectionLock';
 import { buildHtmlDocument, calculateDocumentPages, getPrintViewportDimensionsMm, paginatePrintDocument } from '../utils/documentHtmlGenerator';
 
 // ── Helpers and Predefined Constants ──────────────────────────────────────
@@ -319,6 +320,13 @@ export default function ProjectView() {
   const pendingTabSaveRef = useRef({});
   const tabSaveChainRef = useRef(Promise.resolve());
   const persistedSectionUuidsRef = useRef({});
+  // Last version of each section known to be in the database: { [docSectionUuid]: fingerprint }
+  const savedSectionsRef = useRef({});
+  const rememberSavedSections = (blocks) => {
+    (blocks || []).forEach(b => {
+      if (b.docSectionUuid) savedSectionsRef.current[b.docSectionUuid] = sectionFingerprint(b);
+    });
+  };
 
   // Dynamically renumbered blocks where disabled sections shift active numbers sequentially
   const processedTabBlocks = useMemo(() => {
@@ -400,6 +408,7 @@ export default function ProjectView() {
     const finalVnV = isObj ? newDescOrFixData.suggestedVnV : newVnV;
     const finalLink = isObj ? newDescOrFixData.suggestedParentLink : newLink;
 
+    if (isBlockedByLock(sectionId)) return;
     if (typeof removeAuditResult === 'function') {
       removeAuditResult(id, sectionId, reqId);
     }
@@ -527,6 +536,16 @@ export default function ProjectView() {
   // Approach 1: Real-time Presence & Soft Locking States
   const [activePresences, setActivePresences] = useState([]);
   const presenceChannelRef = useRef(null);
+  const [sectionClaims, setSectionClaims] = useState([]);
+  const sectionClaimsRef = useRef([]);
+  const [presenceReady, setPresenceReady] = useState(false);
+  const myClaimRef = useRef({ key: null });
+  const trackPresenceRef = useRef(null);
+  const overrideReceivedRef = useRef(null);
+  const releaseWaitersRef = useRef({});
+  const [yieldedSection, setYieldedSection] = useState(null); // section just handed to a Leader
+  const [refreshedSectionKey, setRefreshedSectionKey] = useState(null);
+  const [teamSeen, setTeamSeen] = useState(false);
 
   // Inline Requirement Review Comments States
   const [reviewCommentsMap, setReviewCommentsMap] = useState({});
@@ -835,7 +854,15 @@ export default function ProjectView() {
             .from('document_sections')
             .insert(sectionsToInsert)
             .select()
-            .then(({ error }) => {
+            .then(({ data, error }) => {
+              // Remember the new sections so the first save does not write all of them again
+              (data || []).forEach(row => {
+                persistedSectionUuidsRef.current[row.section_type] = {
+                  ...(persistedSectionUuidsRef.current[row.section_type] || {}),
+                  [row.section_id]: row.doc_section
+                };
+                rememberSavedSections([{ docSectionUuid: row.doc_section, id: row.section_id, title: row.title, content: row.content }]);
+              });
               if (error && (error.message?.includes('is_default') || error.message?.includes('created_by'))) {
                 const fallbackRows = sectionsToInsert.map(s => ({
                   project_id: s.project_id,
@@ -1064,6 +1091,7 @@ export default function ProjectView() {
           docMeta: finalDocMeta
         };
 
+        Object.values(rebuiltBlocks).forEach(rememberSavedSections);
         applyWorkspaceState(workspaceBundle);
 
         // Cache fresh bundle to sessionStorage for 0ms next load
@@ -1127,8 +1155,6 @@ export default function ProjectView() {
   useEffect(() => {
     if (!id || !user) return;
 
-    const currentUserName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member';
-
     const channel = supabase.channel(`presence-project-${id}`, {
       config: {
         presence: {
@@ -1149,6 +1175,11 @@ export default function ProjectView() {
         }
       });
       setActivePresences(presences);
+      const claims = flattenPresenceState(state);
+      sectionClaimsRef.current = claims;
+      setSectionClaims(claims);
+      if (claims.some(c => c.userId === user.id)) setPresenceReady(true);
+      if (claims.some(c => c.userId !== user.id)) setTeamSeen(true);
     };
 
     channel
@@ -1156,13 +1187,10 @@ export default function ProjectView() {
       .on('presence', { event: 'join' }, syncPresences)
       .on('presence', { event: 'leave' }, syncPresences)
       .on('broadcast', { event: 'section-override' }, ({ payload }) => {
-        if (payload?.sectionId === activeSectionId && user.id !== payload?.leaderId) {
-          showAlert({
-            type: 'warning',
-            title: 'Section Taken Over by Project Leader',
-            message: `Project Leader (${payload.leaderName}) is now editing Section ${payload.sectionId}. Your view has switched to read-only mode.`,
-          });
-        }
+        overrideReceivedRef.current?.(payload);
+      })
+      .on('broadcast', { event: 'section-released' }, ({ payload }) => {
+        releaseWaitersRef.current[payload?.requestId]?.();
       })
       .on('broadcast', { event: 'comments-updated' }, ({ payload }) => {
         if (payload?.commentsMap) {
@@ -1174,15 +1202,8 @@ export default function ProjectView() {
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await channel.track({
-            userId: user.id,
-            userName: currentUserName,
-            userEmail: user.email,
-            role: project?.role || 'Team Member',
-            activeTab: activeTab,
-            activeSectionId: activeSectionId,
-            onlineAt: new Date().toISOString()
-          });
+          // The first message carries no section; one is claimed once the others' claims are known
+          await trackPresenceRef.current?.(channel);
         }
       });
 
@@ -1190,25 +1211,169 @@ export default function ProjectView() {
       if (channel) {
         channel.unsubscribe();
         presenceChannelRef.current = null;
+        sectionClaimsRef.current = [];
+        myClaimRef.current = { key: null };
+        setSectionClaims([]);
+        setPresenceReady(false);
       }
     };
   }, [id, user?.id]);
 
-  // Keep presence updated when active section, tab, or project role changes
+  // Share who is online and which section this browser holds or is waiting for
+  const trackPresence = (channel = presenceChannelRef.current) => {
+    if (!channel || !user) return Promise.resolve();
+    const claim = myClaimRef.current;
+    return channel.track({
+      userId: user.id,
+      userName: user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member',
+      userEmail: user.email,
+      role: project?.role || 'Team Member',
+      activeTab: claim.key ? claim.tab : activeTab,
+      activeSectionId: claim.key ? claim.sectionId : null,
+      lockSince: claim.lockSince || 0,
+      lockTakeover: claim.lockTakeover || 0,
+      onlineAt: new Date().toISOString()
+    });
+  };
+
+  // Send every waiting edit and wait until it is stored
+  const flushAllTabSaves = () => {
+    Object.keys(pendingTabSaveRef.current).forEach(k => flushTabSave(k));
+    return tabSaveChainRef.current;
+  };
+
+  // Claim the open section. The old section is kept until its last edit is stored.
   useEffect(() => {
-    if (presenceChannelRef.current && user) {
-      const currentUserName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Team Member';
-      presenceChannelRef.current.track({
-        userId: user.id,
-        userName: currentUserName,
-        userEmail: user.email,
-        role: project?.role || 'Team Member',
-        activeTab: activeTab,
-        activeSectionId: activeSectionId,
-        onlineAt: new Date().toISOString()
-      }).catch(err => console.debug('Presence track update:', err));
-    }
-  }, [activeTab, activeSectionId, project?.role, user]);
+    if (!presenceReady) return;
+    let cancelled = false;
+    const claimSection = async () => {
+      const key = activeSectionId ? `${activeTab}|${activeSectionId}` : null;
+      if (myClaimRef.current.key !== key) {
+        await flushAllTabSaves();
+        if (cancelled) return;
+        myClaimRef.current = key
+          ? { key, tab: activeTab, sectionId: activeSectionId, ...createSectionClaim(sectionClaimsRef.current.filter(c => c.userId !== user?.id), activeTab, activeSectionId) }
+          : { key: null };
+      }
+      await trackPresence();
+    };
+    claimSection().catch(err => console.debug('Presence track update:', err));
+    return () => { cancelled = true; };
+  }, [presenceReady, activeTab, activeSectionId, project?.role, user]);
+
+  const getOtherLockHolder = (sectionId) => {
+    const holder = getSectionLockHolder(sectionClaims, activeTab, sectionId);
+    if (holder && holder.userId !== user?.id) return holder;
+    if (yieldedSection && yieldedSection.key === `${activeTab}|${sectionId}`) return yieldedSection.holder;
+    return null;
+  };
+  const activeLockHolder = activeSectionId && activeSectionId !== 'all-requirements' ? getOtherLockHolder(activeSectionId) : null;
+  const isLockedByOther = Boolean(activeLockHolder);
+  const openSectionKey = `${activeTab}|${activeSectionId}|${isLockedByOther}`;
+  // Once teammates have been online, a section stays read-only until its latest text is loaded
+  const isSectionRefreshing = teamSeen && refreshedSectionKey !== openSectionKey;
+
+  // Returns true, and tells the user, when a change must not be made to this section
+  const isBlockedByLock = (sectionId) => {
+    const holder = getOtherLockHolder(sectionId);
+    const refreshing = sectionId === activeSectionId && isSectionRefreshing;
+    if (!holder && !refreshing) return false;
+    showAlert({
+      type: 'warning',
+      title: 'Section In Use',
+      message: holder
+        ? `Section ${sectionId} is being edited by ${holder.userName}. Please try again when they have finished.`
+        : 'The latest version of this section is still loading. Please try again in a moment.',
+    });
+    return true;
+  };
+
+  // Load the stored version of a section when it is opened, or when its lock changes hands
+  useEffect(() => {
+    let cancelled = false;
+    const refreshSection = async () => {
+      const key = mapToBlockKey(activeTab);
+      const block = (projectBlocks[key] || []).find(b => b.id === activeSectionId);
+      const sectionUuid = block?.docSectionUuid || persistedSectionUuidsRef.current[key]?.[activeSectionId];
+      if (teamSeen && sectionUuid) {
+        try {
+          await flushAllTabSaves();
+          const [secRes, reqRes] = await Promise.all([
+            supabase.from('document_sections').select('*').eq('project_id', id).eq('doc_section', sectionUuid).maybeSingle(),
+            supabase.from('requirements').select('*').eq('project_id', id).eq('section_id', sectionUuid)
+          ]);
+          if (secRes.error || reqRes.error) throw secRes.error || reqRes.error;
+          if (cancelled) return;
+          if (secRes.data) {
+            const applyLatest = (list) => (list || []).map(b => {
+              if (b.id !== activeSectionId) return b;
+              const order = new Map((b.requirements || []).map((r, i) => [r.reqId, i]));
+              const latest = {
+                ...b,
+                docSectionUuid: sectionUuid,
+                title: secRes.data.title,
+                content: secRes.data.content || '',
+                requirements: (reqRes.data || []).map(r => ({
+                  reqId: r.req_id,
+                  description: r.description,
+                  priority: r.priority,
+                  vv: r.v_and_v || r.vv || '',
+                  linkage: r.linkage
+                })).sort((x, y) => (order.get(x.reqId) ?? Infinity) - (order.get(y.reqId) ?? Infinity) || String(x.reqId).localeCompare(String(y.reqId), undefined, { numeric: true }))
+              };
+              rememberSavedSections([latest]);
+              return latest;
+            });
+            setProjectBlocks(prev => ({ ...prev, [key]: applyLatest(prev[key]) }));
+            setTabBlocks(prev => applyLatest(prev));
+          }
+        } catch (err) {
+          if (cancelled) return;
+          console.error('Error loading the latest section:', err);
+          showAlert({
+            type: 'warning',
+            title: 'Latest Version Not Loaded',
+            message: 'We could not load the latest version of this section. Please refresh the page before editing it.',
+          });
+        }
+      }
+      if (!cancelled) setRefreshedSectionKey(openSectionKey);
+    };
+    refreshSection();
+    return () => { cancelled = true; };
+  }, [openSectionKey, id]);
+
+  // A Leader is taking over the section open here: stop editing, store the last edit, then let go
+  const handleOverrideReceived = async (payload) => {
+    if (!payload || payload.leaderId === user?.id) return;
+    if (payload.sectionId !== activeSectionId || payload.activeTab !== activeTab) return;
+    if (getOtherLockHolder(activeSectionId)) return;
+    const key = `${activeTab}|${activeSectionId}`;
+    // The editor hands over its text when it loses focus, so do that before locking it
+    document.activeElement?.blur?.();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    setYieldedSection({ key, holder: { userId: payload.leaderId, userName: payload.leaderName, role: 'Project Leader' } });
+    // By now the Leader's own claim keeps the section locked, or the takeover did not go through
+    setTimeout(() => setYieldedSection(prev => (prev?.key === key ? null : prev)), 8000);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushAllTabSaves();
+    await presenceChannelRef.current?.send({
+      type: 'broadcast',
+      event: 'section-released',
+      payload: { requestId: payload.requestId }
+    });
+    showAlert({
+      type: 'warning',
+      title: 'Section Taken Over by Project Leader',
+      message: `${payload.leaderName} is now editing Section ${payload.sectionId}. Your changes were sent for saving and your view is now read-only.`,
+    });
+  };
+
+  // The realtime channel is opened once, so it calls the newest version of these through refs
+  useEffect(() => {
+    trackPresenceRef.current = trackPresence;
+    overrideReceivedRef.current = handleOverrideReceived;
+  });
 
   // Helper to keep sessionStorage cache synchronized on user updates
   const updateCachedWorkspace = (updater) => {
@@ -1313,8 +1478,10 @@ export default function ProjectView() {
           if (renameErr) throw renameErr;
         }
 
+        // Leave sections this user did not change alone, so a teammate's newer text is not overwritten
+        const isUnsaved = b => savedSectionsRef.current[b.docSectionUuid] !== sectionFingerprint(b);
         const existingUnrenamed = hydratedNew.filter(
-          b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id === b.id
+          b => b.docSectionUuid && prevByUuid.get(b.docSectionUuid)?.id === b.id && isUnsaved(b)
         );
         const newBlocksToSave = hydratedNew.filter(b => !b.docSectionUuid);
 
@@ -1396,15 +1563,19 @@ export default function ProjectView() {
         }
 
         // 3. Save requirements serially to prevent DELETE+INSERT 409 conflicts during rapid typing
-        const { error: deleteReqError } = await supabase
-          .from('requirements')
-          .delete()
-          .eq('project_id', id)
-          .eq('section_type', tabKey);
+        const savedBlocks = [...renamedBlocks, ...existingUnrenamed, ...newBlocksToSave];
+        const savedUuids = savedBlocks.map(b => dbSectionsMap[b.id] || b.docSectionUuid).filter(Boolean);
+        if (savedUuids.length > 0) {
+          const { error: deleteReqError } = await supabase
+            .from('requirements')
+            .delete()
+            .eq('project_id', id)
+            .in('section_id', savedUuids);
 
-        if (deleteReqError) throw deleteReqError;
+          if (deleteReqError) throw deleteReqError;
+        }
 
-        const reqsToInsert = hydratedNew.flatMap(b => {
+        const reqsToInsert = savedBlocks.flatMap(b => {
           const sectionUuid = dbSectionsMap[b.id] || b.docSectionUuid;
           return (b.requirements || []).map(r => ({
             project_id: id,
@@ -1424,6 +1595,7 @@ export default function ProjectView() {
             .upsert(reqsToInsert, { onConflict: 'project_id,req_id' });
           if (reqError) throw reqError;
         }
+        rememberSavedSections(savedBlocks.map(b => ({ ...b, docSectionUuid: dbSectionsMap[b.id] || b.docSectionUuid })));
 
         const persistGuidanceMap = async (setupKey, mapObj) => {
           await supabase
@@ -2748,6 +2920,13 @@ export default function ProjectView() {
         const { error: insertError } = await supabase.from('requirements').insert(reqsToInsert);
         if (insertError) throw insertError;
       }
+      // Requirements are now stored; keep any unsaved title or text marked as unsaved
+      Object.values(allBlocks).flat().forEach(b => {
+        const saved = savedSectionsRef.current[b.docSectionUuid];
+        if (!saved) return;
+        const [savedId, savedTitle, savedContent] = JSON.parse(saved);
+        savedSectionsRef.current[b.docSectionUuid] = sectionFingerprint({ ...b, id: savedId, title: savedTitle, content: savedContent });
+      });
     } catch (err) {
       console.error('Error persisting requirements to db:', err);
     }
@@ -2995,16 +3174,40 @@ export default function ProjectView() {
     if (!isLeader) return;
     const currentLeaderName = user?.user_metadata?.username || user?.user_metadata?.full_name || user?.name || user?.email?.split('@')[0] || 'Project Leader';
     
-    if (presenceChannelRef.current) {
-      await presenceChannelRef.current.send({
+    const channel = presenceChannelRef.current;
+    const targetId = sectionId || activeSectionId;
+    const key = `${activeTab}|${targetId}`;
+    if (!channel || myClaimRef.current.key !== key) return;
+
+    // Ask the current editor to store their last edit. Carry on after 4 seconds if they do not answer.
+    const requestId = `${user?.id}-${Date.now()}`;
+    const released = new Promise(resolve => {
+      releaseWaitersRef.current[requestId] = resolve;
+      setTimeout(resolve, 4000);
+    });
+    try {
+      await channel.send({
         type: 'broadcast',
         event: 'section-override',
         payload: {
-          sectionId: sectionId || activeSectionId,
+          requestId,
+          activeTab,
+          sectionId: targetId,
           leaderName: currentLeaderName,
           leaderId: user?.id
         }
       });
+      await released;
+      if (myClaimRef.current.key !== key) return; // the Leader has moved to another section
+      myClaimRef.current = {
+        ...myClaimRef.current,
+        ...createSectionClaim(sectionClaimsRef.current, activeTab, targetId, { takeover: true })
+      };
+      await trackPresenceRef.current?.();
+    } catch (err) {
+      showError(err, 'Unable to Take Over', 'We could not take over this section right now. Please try again.');
+    } finally {
+      delete releaseWaitersRef.current[requestId];
     }
   };
 
@@ -3417,6 +3620,7 @@ export default function ProjectView() {
       });
       return;
     }
+    if (isBlockedByLock(newReq.sectionId)) return;
     const blocksCopy = [...tabBlocks];
     const idx = blocksCopy.findIndex(b => b.id === newReq.sectionId);
     if (idx === -1) return;
@@ -3443,6 +3647,7 @@ export default function ProjectView() {
   // Delete requirement and check for impact
   const handleInlineDeleteRequirement = (e, sectionId, reqIdToDelete) => {
     if (e && e.stopPropagation) e.stopPropagation();
+    if (isBlockedByLock(sectionId)) return;
     
     // Calculate impacted requirements
     const impacted = getDownstreamImpactedRequirements(reqIdToDelete, projectBlocks);
@@ -3655,7 +3860,7 @@ export default function ProjectView() {
   ];
 
   const handleApplySectionContent = (newHtml) => {
-    if (!activeSectionId) return;
+    if (!activeSectionId || isBlockedByLock(activeSectionId)) return;
     const updated = tabBlocks.map(b => {
       if (b.id === activeSectionId) {
         const existing = (b.content || '').trim();
@@ -3671,7 +3876,7 @@ export default function ProjectView() {
   };
 
   const handleInsertRequirement = (newReq) => {
-    if (!activeSectionId || !newReq) return;
+    if (!activeSectionId || !newReq || isBlockedByLock(activeSectionId)) return;
     const updated = tabBlocks.map(b => {
       if (b.id === activeSectionId) {
         const existing = b.requirements || [];
@@ -5709,9 +5914,7 @@ export default function ProjectView() {
                             title={block.displayNumber && block.displayNumber !== block.id ? `Section ${block.displayNumber} (Original template ID: ${block.id})` : undefined}
                           >
                             {(() => {
-                              const userInThisSection = activePresences.find(
-                                p => p.userId !== user?.id && p.activeSectionId === block.id && p.activeTab === activeTab
-                              );
+                              const userInThisSection = getOtherLockHolder(block.id);
                               const secComments = reviewCommentsMap[block.id] || [];
                               const secReqKeys = (block.requirements || []).map((r, i) => r.reqId || `${block.id}__req_${i}`);
                               const totalComments = secComments.length + secReqKeys.reduce((acc, k) => acc + (reviewCommentsMap[k]?.length || 0), 0);
@@ -6124,6 +6327,7 @@ export default function ProjectView() {
                                          {isEditing ? (
                                            <>
                                              <button onClick={() => {
+                                               if (isBlockedByLock(req._sectionId)) return;
                                                const updated = tabBlocks.map(bl => {
                                                  if (bl.id === req._sectionId) {
                                                    const reqs = [...(bl.requirements || [])];
@@ -6203,16 +6407,6 @@ export default function ProjectView() {
                   ) : activeSectionId ? (
                     <div className="p-8">
                       {(() => {
-                        const otherPresenceInBlock = activePresences.find(
-                          p => p.userId !== user?.id && p.activeSectionId === activeSectionId && p.activeTab === activeTab
-                        );
-                        const isSectionLocked = !!otherPresenceInBlock;
-                        const lockHolder = otherPresenceInBlock ? {
-                          name: otherPresenceInBlock.userName,
-                          role: otherPresenceInBlock.role,
-                          userId: otherPresenceInBlock.userId
-                        } : null;
-
                         return (
                           <BlockEditor 
                             blocks={processedTabBlocks} 
@@ -6227,8 +6421,8 @@ export default function ProjectView() {
                             onOpenHandbook={handleOpenHandbook}
                             projectId={id}
                             saveStatus={saveStatus}
-                            isSectionLocked={isSectionLocked}
-                            lockHolder={lockHolder}
+                            isSectionLocked={isLockedByOther || isSectionRefreshing}
+                            lockHolder={activeLockHolder}
                             isLeader={isLeader}
                             onOverrideLock={handleLeaderOverrideLock}
                             reviewCommentsMap={reviewCommentsMap}

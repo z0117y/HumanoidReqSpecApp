@@ -1,11 +1,15 @@
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import JoditEditor from 'jodit-react';
 import 'jodit/es5/jodit.min.css';
 import { ArrowLeft, Minimize2 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 
-export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect, readOnly = false }) {
+// Save after a short pause in typing, and at least this often during non-stop typing
+const AUTO_SAVE_PAUSE_MS = 2000;
+const AUTO_SAVE_MAX_WAIT_MS = 15000;
+
+export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect, readOnly = false, sectionId }) {
   const editor = useRef(null);
   const wrapperRef = useRef(null);
   const pushedHistoryRef = useRef(false);
@@ -35,7 +39,38 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
       'align', 'undo', 'redo', '|',
       'hr', 'eraser', 'fullsize', 'source'
     ]
-  }), [placeholder, isDark]);
+  }), [placeholder, isDark, readOnly]);
+
+  const autoSaveRef = useRef({ timer: null, since: 0 });
+  const latestRef = useRef({ value, onChange });
+  useEffect(() => {
+    latestRef.current = { value, onChange };
+  });
+
+  const cancelAutoSave = useCallback(() => {
+    clearTimeout(autoSaveRef.current.timer);
+    autoSaveRef.current = { timer: null, since: 0 };
+  }, []);
+
+  // Never carry a waiting save over to another section or into read-only mode
+  useEffect(() => cancelAutoSave, [sectionId, readOnly, cancelAutoSave]);
+
+  const scheduleAutoSave = () => {
+    // Text loaded by the app also counts as a change, so only react while the user is in the editor
+    if (readOnly || !wrapperRef.current?.contains(document.activeElement)) return;
+    const pending = autoSaveRef.current;
+    if (!pending.since) pending.since = Date.now();
+    clearTimeout(pending.timer);
+    const delay = Math.min(AUTO_SAVE_PAUSE_MS, Math.max(0, pending.since + AUTO_SAVE_MAX_WAIT_MS - Date.now()));
+    pending.timer = setTimeout(() => {
+      cancelAutoSave();
+      const text = editor.current?.value;
+      const latest = latestRef.current;
+      if (typeof text !== 'string' || text === (latest.value || '')) return;
+      // Update in one step: a letter typed halfway would make the editor reset its text and cursor
+      flushSync(() => latest.onChange?.(text, { autoSave: true }));
+    }, delay);
+  };
 
   useEffect(() => {
     const handleSelectionChange = () => {
@@ -181,7 +216,9 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
         ref={editor}
         value={value || ''}
         config={config}
+        onChange={scheduleAutoSave}
         onBlur={(newContent) => {
+          cancelAutoSave();
           if (onChange) {
             onChange(newContent);
           }

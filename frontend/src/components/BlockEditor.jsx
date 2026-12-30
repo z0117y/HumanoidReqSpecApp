@@ -356,9 +356,11 @@ export default function BlockEditor({
     return html;
   };
 
-  const handleUpdateBlock = (field, value) => {
+  const handleUpdateBlock = (field, value, { autoSave = false } = {}) => {
+    if (isSectionLocked) return;
     let finalVal = value;
-    if (field === 'content') {
+    // Captions are added when the user leaves the editor; adding them while typing would move the cursor
+    if (field === 'content' && !autoSave) {
       finalVal = enforceMediaCaptions(value, activeBlock.id);
     }
     const newBlocks = [...blocks];
@@ -583,7 +585,7 @@ export default function BlockEditor({
   return (
     <div ref={editorContainerRef} className="space-y-6">
       {/* Section Lock Alert Banner (Approach 1: Presence & Soft-Locking) */}
-      {isSectionLocked && (
+      {isSectionLocked && lockHolder && (
         <div className="bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 flex items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-100 shadow-xs animate-in fade-in duration-200">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/80 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 shadow-2xs">
@@ -959,7 +961,8 @@ export default function BlockEditor({
           {/* Jodit Rich Text Editor */}
           <JoditEditorComponent
             value={activeBlock.content || ''}
-            onChange={(val) => handleUpdateBlock('content', val)}
+            onChange={(val, options) => handleUpdateBlock('content', val, options)}
+            sectionId={`${activeTab}|${activeSectionId}`}
             placeholder="Start typing section content..."
             onTextSelect={handleTextSelect}
             readOnly={isSectionLocked}
