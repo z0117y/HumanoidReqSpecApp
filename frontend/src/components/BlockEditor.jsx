@@ -6,6 +6,7 @@ import { getSectionGuideline } from '../utils/guidelines';
 import { useAuth } from '../context/AuthContext';
 import RequirementDescriptionEditor from './RequirementDescriptionEditor';
 import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
+import { getStandardSectionId } from '../templateSchema';
 import { useAIAudit } from '../context/AIAuditContext';
 import { useDialog } from '../context/DialogContext';
 const LinkageDropdown = ({ value, options, onChange, isRoot = false, disabled = false }) => {
@@ -297,7 +298,9 @@ export default function BlockEditor({
 
   if (!activeBlock) return null;
 
-  const standardSkeleton = getStandardTableSkeleton(activeBlock?.id);
+  const standardSectionId = getStandardSectionId(activeTab, activeBlock);
+  const standardSkeleton = getStandardTableSkeleton(standardSectionId);
+  const sectionGuideline = getSectionGuideline(standardSectionId, activeBlock.title);
   const strippedContent = (activeBlock?.content || '').replace(/<[^>]*>/g, '').trim();
   const isEditorEmpty = strippedContent === '' && !activeBlock?.content?.includes('<table') && !activeBlock?.content?.includes('<img');
 
@@ -711,14 +714,14 @@ export default function BlockEditor({
 
         <div className="p-4 space-y-4">
           {/* Section Guideline Content (Centered vertically in y-axis) */}
-          {getSectionGuideline(activeBlock.id, activeBlock.title) ? (
+          {sectionGuideline ? (
             <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl py-2.5 px-4 flex items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
               <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
                 <Info className="w-4 h-4" />
               </div>
               <div className="flex-1 min-w-0 flex items-center">
                 <p className="font-normal text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed text-xs m-0">
-                  {getSectionGuideline(activeBlock.id, activeBlock.title)}
+                  {sectionGuideline}
                 </p>
               </div>
             </div>
@@ -1211,7 +1214,7 @@ export default function BlockEditor({
                   onChange={(e) => setFigureCaption(e.target.value)}
                 />
                 <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-                  Will be labeled as: <span className="font-semibold text-indigo-600 dark:text-indigo-400">Figure {activeBlock.id}.{(activeBlock.content?.match(/<figure|<img/gi) || []).length + 1}: {figureCaption || '(Caption)'}</span>
+                  Will be labeled as: <span className="font-semibold text-indigo-600 dark:text-indigo-400">Figure {activeBlock.id}.{(activeBlock.content?.match(/<img/gi) || []).length + 1}: {figureCaption || '(Caption)'}</span>
                 </p>
               </div>
 
@@ -1238,7 +1241,7 @@ export default function BlockEditor({
                   }
                   isInsertingFigureRef.current = true;
                   try {
-                    const figIndex = (activeBlock.content?.match(/<figure|<img/gi) || []).length + 1;
+                    const figIndex = (activeBlock.content?.match(/<img/gi) || []).length + 1;
                     const figNum = `${activeBlock.id}.${figIndex}`;
                     const cap = figureCaption.trim() || 'Diagram';
                     const figHtml = `<p><br></p><figure class="srs-figure" data-caption="${cap}" data-figure-num="Figure ${figNum}" style="text-align: center; margin: 24px 0; page-break-inside: avoid;">

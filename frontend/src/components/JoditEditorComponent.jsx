@@ -9,12 +9,56 @@ import { useTheme } from '../context/ThemeContext';
 const AUTO_SAVE_PAUSE_MS = 2000;
 const AUTO_SAVE_MAX_WAIT_MS = 15000;
 
+// Put a new image in its own captioned figure, below the paragraph or figure the cursor is in.
+// The editor's default adds it at the cursor, which can break a figure that is already there.
+const insertImageAsFigure = (jodit, image, sectionNumber) => {
+  const root = jodit.editor;
+  const doc = root.ownerDocument;
+  const src = typeof image === 'string' ? image : image.getAttribute('src');
+  const figNum = `${sectionNumber}.${root.querySelectorAll('img').length + 1}`;
+
+  const figure = doc.createElement('figure');
+  figure.className = 'srs-figure';
+  figure.setAttribute('data-figure-num', `Figure ${figNum}`);
+  figure.setAttribute('style', 'text-align: center; margin: 24px 0; page-break-inside: avoid;');
+  const img = doc.createElement('img');
+  img.setAttribute('src', src);
+  img.setAttribute('style', 'max-width: 95%; max-height: 480px; height: auto; display: inline-block;');
+  const figcaption = doc.createElement('figcaption');
+  figcaption.setAttribute('style', 'margin-top: 10px; font-size: 10.5pt; font-weight: bold; color: inherit; font-style: italic;');
+  figcaption.textContent = `Figure ${figNum}. Image Caption (Click to edit)`;
+  figure.append(img, figcaption);
+
+  const selection = doc.getSelection();
+  let block = selection?.rangeCount ? selection.getRangeAt(0).startContainer : null;
+  if (block && block !== root && root.contains(block)) {
+    while (block.parentNode !== root) block = block.parentNode;
+    block.after(figure);
+  } else {
+    root.append(figure);
+  }
+
+  let nextLine = figure.nextElementSibling;
+  if (nextLine?.tagName !== 'P') {
+    nextLine = doc.createElement('p');
+    nextLine.append(doc.createElement('br'));
+    figure.after(nextLine);
+  }
+  jodit.s.focus();
+  jodit.s.setCursorIn(nextLine, true);
+  jodit.synchronizeValues();
+};
+
 export default function JoditEditorComponent({ value, onChange, placeholder, onTextSelect, readOnly = false, sectionId }) {
   const editor = useRef(null);
   const wrapperRef = useRef(null);
   const pushedHistoryRef = useRef(false);
   const [isFullsize, setIsFullsize] = useState(false);
   const { isDark } = useTheme();
+  const sectionNumberRef = useRef('');
+  useEffect(() => {
+    sectionNumberRef.current = String(sectionId || '').split('|').pop();
+  }, [sectionId]);
 
   const config = useMemo(() => ({
     readonly: readOnly,
@@ -28,7 +72,18 @@ export default function JoditEditorComponent({ value, onChange, placeholder, onT
     askBeforePasteHTML: false,
     askBeforePasteFromWord: false,
     uploader: {
-      insertImageAsBase64URI: true
+      insertImageAsBase64URI: true,
+      imagesExtensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
+      // Images are kept inside the document, so any file that reaches this step is not supported
+      customUploadFunction: async () => ({
+        success: false,
+        data: { messages: ['This file cannot be added. Please choose a PNG, JPG, GIF, WebP or SVG image.'] }
+      })
+    },
+    events: {
+      afterInit: (jodit) => {
+        jodit.s.insertImage = (image) => insertImageAsFigure(jodit, image, sectionNumberRef.current);
+      }
     },
     buttons: [
       'bold', 'italic', 'underline', 'strikethrough', '|',

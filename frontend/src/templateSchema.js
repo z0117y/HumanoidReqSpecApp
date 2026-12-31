@@ -159,14 +159,26 @@ export const blockTemplates = {
   ]
 };
 
+const getTemplateBlocks = (tabKey) => {
+  const tab = String(tabKey || '');
+  let cleanTab = tab;
+  if (tab.includes('Business')) cleanTab = 'BusinessRS';
+  else if (tab.includes('Stakeholder')) cleanTab = 'StakeholderRS';
+  else if (tab.includes('System')) cleanTab = 'SystemRS';
+  else if (tab.includes('Software')) cleanTab = 'SoftwareRS';
+
+  return blockTemplates[cleanTab] || [];
+};
+
 export const isDefaultSection = (tabKey, blockId) => {
   if (!tabKey || !blockId) return false;
-  let cleanTab = tabKey;
-  if (tabKey.includes('Business')) cleanTab = 'BusinessRS';
-  else if (tabKey.includes('Stakeholder')) cleanTab = 'StakeholderRS';
-  else if (tabKey.includes('System')) cleanTab = 'SystemRS';
-  else if (tabKey.includes('Software')) cleanTab = 'SoftwareRS';
+  return getTemplateBlocks(tabKey).some(b => b.id === blockId);
+};
 
-  const defaultBlocks = blockTemplates[cleanTab] || [];
-  return defaultBlocks.some(b => b.id === blockId);
+// The number a standard section has in the template. A section keeps its title, but its number
+// changes when others are added before it. Returns null for sections added by users.
+export const getStandardSectionId = (tabKey, block) => {
+  if (!block || block.isDefault === false) return null;
+  const title = (block.title || '').trim().toLowerCase();
+  return getTemplateBlocks(tabKey).find(b => b.title.trim().toLowerCase() === title)?.id || null;
 };

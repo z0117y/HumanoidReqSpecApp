@@ -206,10 +206,7 @@ export const guidelinesDB = {
 
 export const getSectionGuideline = (sectionId, sectionTitle) => {
   if (!sectionId && !sectionTitle) return '';
-  if (sectionTitle) {
-    const clean = sectionTitle.trim();
-    if (guidelinesDB[clean]) return guidelinesDB[clean];
-  }
+  // The number comes first because a few titles are used in more than one specification
   if (sectionId && guidelinesDB[sectionId]) return guidelinesDB[sectionId];
-  return '';
+  return guidelinesDB[(sectionTitle || '').trim()] || '';
 };
