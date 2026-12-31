@@ -15,6 +15,30 @@ const OpenAI = require('openai');
 // Blank left in a rewrite for the user to fill in. The AI cannot know the project's real value.
 const VALUE_PLACEHOLDER = '[value]';
 
+// The V&V methods in the website menu (template Appendix B.6, from ISO 13482:2014).
+// The names must stay the same as the menu options, because Apply Rewrite writes them into the requirement.
+const VNV_METHODS = [
+  { name: 'A: Inspection', use: 'looking at or listening to the robot when it is not operating, without special equipment (appearance, labels, unusual sounds)' },
+  { name: 'B: Practical tests', use: 'testing under normal and abnormal conditions, including functional, cyclic and performance tests (functions, durability, performance)' },
+  { name: 'C: Measurement', use: 'comparing actual values to specified limits (speed, time, distance, mass, accuracy)' },
+  { name: 'D: Observation during operation', use: 'watching functions while the robot operates under various conditions, including rated payload, overload and impact' },
+  { name: 'E: Examination of circuit diagrams', use: 'reviewing circuit diagram design and specifications' },
+  { name: 'F: Examination of software', use: 'reviewing software code design and specifications' },
+  { name: 'G: Review of task-based risk-assessment', use: 'reviewing risk analysis, estimation and documentation' },
+  { name: 'H: Examination of layout drawings', use: 'reviewing layout drawings and relevant documents' }
+];
+
+/**
+ * Returns the exact menu name for a V&V method, or '' when it is not one of the eight methods.
+ * Compares the words and not the letter, because "D: Analysis" is not "D: Observation during operation".
+ */
+function toMenuVnV(method) {
+  const words = (text) => String(text || '').toLowerCase().replace(/^\s*[a-h]\s*:\s*/, '').replace(/[^a-z]+/g, ' ').trim();
+  const wanted = words(method);
+  if (wanted === 'test' || wanted === 'testing') return 'B: Practical tests';
+  return VNV_METHODS.find(item => words(item.name) === wanted)?.name || '';
+}
+
 const NUMBER_PATTERN = /\d+(?:,\d{3})*(?:\.\d+)?/g;
 const toNumber = (text) => parseFloat(text.replace(/,/g, ''));
 const NUMBER_WORDS = {
@@ -65,9 +89,14 @@ function finaliseAudit(parsed, requirement) {
   }
   const original = requirement?.description;
   const rewrite = blankInventedValues(original, parsed.suggestedRewrite);
+  const issues = Array.isArray(parsed.issues) ? parsed.issues : [];
+  // Keep the user's own method unless the AI reports a V&V problem and suggests a method from the menu
+  const currentVnV = requirement?.vv || '';
+  const canChangeVnV = !currentVnV || issues.some(issue => issue?.type === 'vv_mismatch');
   return {
     ...parsed,
-    issues: Array.isArray(parsed.issues) ? parsed.issues : [],
+    issues,
+    suggestedVnV: (canChangeVnV && toMenuVnV(parsed.suggestedVnV)) || currentVnV,
     suggestedRewrite: isSafeRewrite(original, rewrite) ? rewrite : ''
   };
 }
@@ -117,20 +146,21 @@ function runHeuristicEvaluation({ sectionId, sectionTitle, requirement, guidelin
     /(>=|<=|>|<|=|equal to|greater than|less than)/i.test(desc);
 
   let suggestedVnV = currentVnV;
-  if (hasNumericalMetric && currentVnV.includes('Inspection')) {
+  const currentMethod = toMenuVnV(currentVnV);
+  if (hasNumericalMetric && currentMethod === 'A: Inspection') {
     issues.push({
       type: 'vv_mismatch',
       severity: 'high',
       flaggedWord: currentVnV,
-      message: "Inspection cannot empirically measure numerical/dynamic metrics. Verification method should be 'Test' or 'Analysis'."
+      message: "Inspection cannot check a measured value. Use 'B: Practical tests' or 'C: Measurement'."
     });
-    suggestedVnV = 'B: Test';
-  } else if (!hasNumericalMetric && (lowerDesc.includes('label') || lowerDesc.includes('color') || lowerDesc.includes('dimension') || lowerDesc.includes('marking')) && currentVnV.includes('Test')) {
+    suggestedVnV = 'B: Practical tests';
+  } else if (!hasNumericalMetric && (lowerDesc.includes('label') || lowerDesc.includes('color') || lowerDesc.includes('dimension') || lowerDesc.includes('marking')) && currentMethod === 'B: Practical tests') {
     issues.push({
       type: 'vv_mismatch',
       severity: 'medium',
       flaggedWord: currentVnV,
-      message: "Physical aesthetics, markings, and dimensions are typically verified by 'Inspection'."
+      message: "Physical aesthetics, markings, and dimensions are typically verified by 'A: Inspection'."
     });
     suggestedVnV = 'A: Inspection';
   }
@@ -439,7 +469,10 @@ Analyze the given requirement entered into a specific section of a multi-level H
 
 Evaluate against IEEE 29148 criteria:
 1. Ambiguity & Quality Defects: Check for subjective, non-verifiable words (e.g. fast, user-friendly, robust, approximately, sufficient, adequate, easy, flexible).
-2. Verification Method (V&V): Ensure the V&V method (Inspection, Test, Demonstration, Analysis) matches the claim (e.g. numerical rates and speed require 'B: Test', not 'A: Inspection').
+   RULE FOR UNCLEAR WORDS: Judge the word inside the whole sentence, not alone. Report it only when a reader cannot tell how to measure it. Do not report a word when a number, unit or condition in the same sentence already makes it measurable, for example "a quick response within 2 seconds".
+2. Verification Method (V&V): Check that the current V&V method can verify the requirement. The website offers only these eight methods:
+${VNV_METHODS.map(item => `   - ${item.name}: ${item.use}`).join('\n')}
+   RULE FOR V&V: More than one method can be suitable. Report "vv_mismatch" only when the current method cannot verify the requirement, for example 'A: Inspection' for a speed or a time. Do not report it because another method might be better. For a number such as speed, time or distance, accept 'B: Practical tests', 'C: Measurement' and 'D: Observation during operation'. If the current method is suitable, return it unchanged in suggestedVnV. The user may also write their own method, such as 'SLAM accuracy testing'. Accept it when its meaning suits the requirement, and never report it only because it is not in the list. When you name a method in a message, use the exact name from the list.
 3. Level Fit & Abstraction Scope (IEEE 29148 Hierarchy):
    Humanoid Robot Specifications are strictly stratified across 4 distinct levels:
    - Level 1: Business Requirements (Section 3 / BR_): Organizational goals, business ROI, operating cost/expenses, visitor capacity, commercial constraints.
@@ -452,6 +485,7 @@ Evaluate against IEEE 29148 criteria:
    - If a requirement describes low-level software implementation/algorithms in Section 3 or 4, flag it with issue type "level_mismatch" and recommend Section 6 (Software Requirements Specification).
    - If a requirement describes high-level business ROI or profit in Section 5 or 6, flag it with issue type "level_mismatch" and recommend Section 3 (Business Requirements Specification).
    - If a requirement conflates multiple levels into one statement ("fits no single level", e.g., combining business ROI with a specific software algorithm in one sentence), flag it with issue type "level_mismatch", explain that it spans multiple levels, and recommend decomposing it into separate requirements at the respective levels.
+   - Judge the level by what the subject of the sentence does, not by who uses the result. In Section 6, accept a function, output, stored data or performance of the software itself, for example "The software shall send a booking confirmation", even when the business or a visitor uses the result.
    - When compliant with the current level, set suggestedLevel to null and levelFitStatus to "Fits Current Level".
 4. EARS Syntax Rewrite: Rewrite the requirement into one formal EARS sentence that uses "shall". Keep the same subject, action and conditions as the user wrote. Return only the sentence, with no template words in brackets. If the requirement has no vague word, return it unchanged.
    RULE FOR VALUES: You do not know the real values of this project, so never make up a number.
@@ -472,7 +506,7 @@ Return STRICT JSON ONLY matching this format:
     }
   ],
   "suggestedRewrite": string,
-  "suggestedVnV": "A: Inspection" | "B: Test" | "C: Demonstration" | "D: Analysis",
+  "suggestedVnV": ${VNV_METHODS.map(item => `"${item.name}"`).join(' | ')},
   "suggestedParentLink": string,
   "suggestedLevel": string | null,
   "levelFitStatus": "Fits Current Level" | "Belongs to Another Level" | "Spans Multiple Levels (Decompose)",
@@ -503,7 +537,7 @@ Provide the audit results in JSON.`;
           contents: `${systemPrompt}\n\n${userPrompt}`,
           config: {
             responseMimeType: 'application/json',
-            temperature: 0.2
+            temperature: 0
           }
         });
 
@@ -520,7 +554,7 @@ Provide the audit results in JSON.`;
           systemPrompt,
           userPrompt,
           jsonMode: candidate.type === 'groq' || candidate.type === 'openai',
-          temperature: 0.2
+          temperature: 0
         });
         const parsed = parseJsonSafely(raw);
         return {
@@ -717,6 +751,9 @@ function getFailoverStatus() {
 
 module.exports = {
   VALUE_PLACEHOLDER,
+  VNV_METHODS,
+  toMenuVnV,
+  finaliseAudit,
   blankInventedValues,
   isSafeRewrite,
   callOpenAICompatible,

@@ -7,7 +7,7 @@
  * ============================================================================
  */
 
-const { generateStructuredAudit, generateChangelogSummary, getFailoverChain, callOpenAICompatible, VALUE_PLACEHOLDER } = require('./aiProvider');
+const { generateStructuredAudit, generateChangelogSummary, getFailoverChain, callOpenAICompatible, VALUE_PLACEHOLDER, VNV_METHODS } = require('./aiProvider');
 const fs = require('fs');
 const path = require('path');
 
@@ -164,7 +164,7 @@ How to assist:
 3. If the user asks to CHECK SECTION COMPLETENESS:
    Directly compare the current written text against the official section guidelines, highlighting what key aspects are adequately addressed and what critical engineering details are missing.
 4. If the user asks for REQUIREMENTS:
-   Provide well-formed EARS syntax ("The humanoid shall [action]..."), with Priority and ISO 13482 V&V method (Inspection, Test, Demonstration, Analysis).
+   Provide well-formed EARS syntax ("The humanoid shall [action]..."), with Priority and one V&V method. Use the exact name from this list: ${VNV_METHODS.map(item => item.name).join('; ')}.
 5. Format cleanly using markdown (bold terms, bullet points, and brief headers). Keep tone authoritative and helpful.`;
 
   const chain = getFailoverChain(runtimeProvider, runtimeApiKey);
