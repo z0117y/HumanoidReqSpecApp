@@ -22,7 +22,7 @@ try {
   console.warn('[RoboSpec Agent] Failed to load guidelinesMap.json:', e.message);
 }
 
-// In-Memory Result Cache (Key: hash of text + vv + section)
+// In-Memory Result Cache (Key: section + ID + V&V + link + text)
 const auditCache = new Map();
 const MAX_CACHE_SIZE = 500;
 
@@ -33,7 +33,8 @@ function generateCacheKey(sectionId, requirement) {
   const desc = (requirement?.description || '').trim();
   const vv = requirement?.vv || '';
   const id = requirement?.reqId || '';
-  return `${sectionId}:${id}:${vv}:${desc}`;
+  const link = requirement?.linkage || '';
+  return `${sectionId}:${id}:${vv}:${link}:${desc}`;
 }
 
 /**
