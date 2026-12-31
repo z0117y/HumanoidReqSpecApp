@@ -1120,7 +1120,10 @@ export default function ProjectView() {
     } else if (!user) {
       setLoadingProject(false);
     }
-  }, [routeIdentifier, user]);
+    // Only the account matters here: the user object is replaced on every session refresh,
+    // and depending on it would download the whole project again each time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeIdentifier, user?.id]);
 
   // Proactive Export Engine Pre-warming & Background Keep-Alive (Prevents Render spin-down)
   useEffect(() => {
@@ -1810,7 +1813,6 @@ export default function ProjectView() {
         origId: b.origId || b.id,
         title: b.title || '',
         content: b.content || b.htmlContent || '',
-        htmlContent: b.htmlContent || b.content || '',
         disabled: Boolean(b.disabled),
         requirements: (b.requirements || []).map(r => ({
           reqId: r.reqId || '',
@@ -1847,6 +1849,7 @@ export default function ProjectView() {
     const candidates = Array.from(new Set(urls));
     let lastErr = null;
     let lastStatusCode = null;
+    let timedOut = false;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       for (const url of candidates) {
@@ -1857,9 +1860,13 @@ export default function ProjectView() {
         }
         try {
           const controller = new AbortController();
-          // Allow up to 90 seconds for cold cloud instances or massive 75+ page specifications to compile and stream
-          const timeoutMs = 90000;
-          const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+          // Large documents can take more than a minute on the cloud server, so allow up to 3 minutes
+          const timeoutMs = 180000;
+          timedOut = false;
+          const timeoutId = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
 
           const onUserAbort = () => controller.abort();
           if (userAbortSignal) {
@@ -1888,6 +1895,8 @@ export default function ProjectView() {
             abortErr.name = 'AbortError';
             throw abortErr;
           }
+          // Starting a slow export again would only make the user wait longer
+          if (timedOut) throw err;
           lastErr = err;
         }
       }
