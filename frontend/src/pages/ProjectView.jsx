@@ -298,6 +298,9 @@ export default function ProjectView() {
   const [project, setProject] = useState(null);
   const id = project?.project_id || resolvedId || extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
   const [loadingProject, setLoadingProject] = useState(true);
+  // 'loading': the newest sections are still downloading, so nothing may be changed or exported yet
+  const [workspaceStatus, setWorkspaceStatus] = useState('loading'); // 'loading' | 'ready' | 'failed'
+  const workspaceReady = workspaceStatus === 'ready';
   const [projectLoadError, setProjectLoadError] = useState(null);
   const [activeTab, setActiveTab] = useState('Project Details');
   const [activeSectionId, setActiveSectionId] = useState(null);
@@ -654,6 +657,7 @@ export default function ProjectView() {
 
     const loadProjectData = async () => {
       let hasLoadedFromCache = false;
+      setWorkspaceStatus('loading');
 
       // 0. Resolve identifier (UUID or hybrid slug like <title>--<uuid>)
       let currentProjectId = extractUuid(routeIdentifier) || (isUuid(routeIdentifier) ? routeIdentifier : null);
@@ -689,20 +693,22 @@ export default function ProjectView() {
       }
 
       try {
-        // 1. Unified Parallel Fetch: Query all 5 tables in parallel (HTTP/2 multiplexed)
+        // 1. Start every query together. The sections hold all text and pictures and are by far the
+        // largest part, so the page does not wait for them before showing the project details.
+        const sectionsPromise = supabase
+          .from('document_sections').select('*').eq('project_id', currentProjectId).order('section_id')
+          .then(result => result);
         const [
           projResult,
           { data: membersData, error: membersError },
-          { data: dbSections },
-          { data: dbReqs },
-          { data: dbSetup },
+          { data: dbReqs, error: reqsError },
+          { data: dbSetup, error: setupError },
           { data: allProjectsData }
         ] = await Promise.all([
           initialProjData 
             ? Promise.resolve({ data: initialProjData, error: null }) 
             : supabase.from('projects').select('*').eq('project_id', currentProjectId).single(),
           supabase.from('project_members').select('*, profiles(username, email)').eq('project_id', currentProjectId),
-          supabase.from('document_sections').select('*').eq('project_id', currentProjectId).order('section_id'),
           supabase.from('requirements').select('*').eq('project_id', currentProjectId),
           supabase.from('document_setup').select('*').eq('project_id', currentProjectId).order('created_at'),
           supabase.from('projects').select('project_id, project_name, humanoid_name')
@@ -713,6 +719,8 @@ export default function ProjectView() {
 
         if (projError) throw projError;
         if (membersError) throw membersError;
+        if (reqsError) throw reqsError;
+        if (setupError) throw setupError;
 
         if (!resolvedId) {
           setResolvedId(projData.project_id);
@@ -793,6 +801,43 @@ export default function ProjectView() {
           selectedReqTypes: projData.active_req_types || [],
           team: teamList
         };
+
+        const readSetupValue = (key) => {
+          try {
+            return JSON.parse((dbSetup || []).find(item => item.key === key)?.value || 'null');
+          } catch {
+            return null;
+          }
+        };
+        const earlyDocMeta = readSetupValue('__DOC_META__');
+        const writerEntries = parseAuthorshipEntries(projData.written_by, earlyDocMeta?.writerEntries);
+        const reviewerEntries = parseAuthorshipEntries(projData.reviewed_by, earlyDocMeta?.reviewerEntries);
+        const verifiedPeoplePromise = Promise.all([
+          verifyAuthorshipEntries(writerEntries),
+          verifyAuthorshipEntries(reviewerEntries)
+        ]);
+        verifiedPeoplePromise.catch(() => {}); // reported where it is awaited below
+
+        // Show the project details now; editing stays locked until the sections have arrived
+        if (!hasLoadedFromCache) {
+          applyWorkspaceState({
+            project: formattedProj,
+            docMeta: {
+              dateWritten: earlyDocMeta?.dateWritten || projData.release_date || '',
+              dateReviewed: earlyDocMeta?.dateReviewed || '',
+              docStatus: earlyDocMeta?.docStatus || 'Draft',
+              sectionsChanged: earlyDocMeta?.sectionsChanged || '',
+              writerEntries,
+              reviewerEntries
+            },
+            revisionHistory: readSetupValue('__REVISION_HISTORY__') || []
+          });
+          setLoadingProject(false);
+        }
+
+        const { data: dbSections, error: sectionsError } = await sectionsPromise;
+        // Without this check a failed download looks like an empty project and the template is added again
+        if (sectionsError) throw sectionsError;
 
         // Reconstruct projectBlocks
         const rebuiltBlocks = {};
@@ -1061,10 +1106,7 @@ export default function ProjectView() {
           }
         }
 
-        const [verifiedWriters, verifiedReviewers] = await Promise.all([
-          verifyAuthorshipEntries(parseAuthorshipEntries(projData.written_by, loadedDocMeta?.writerEntries)),
-          verifyAuthorshipEntries(parseAuthorshipEntries(projData.reviewed_by, loadedDocMeta?.reviewerEntries))
-        ]);
+        const [verifiedWriters, verifiedReviewers] = await verifiedPeoplePromise;
 
         const finalDocMeta = {
           dateWritten: loadedDocMeta?.dateWritten || projData.release_date || (projData.created_at ? projData.created_at.split('T')[0] : '2025/07/01'),
@@ -1093,6 +1135,7 @@ export default function ProjectView() {
 
         Object.values(rebuiltBlocks).forEach(rememberSavedSections);
         applyWorkspaceState(workspaceBundle);
+        setWorkspaceStatus('ready');
 
         // Cache fresh bundle to sessionStorage for 0ms next load
         try {
@@ -1107,6 +1150,7 @@ export default function ProjectView() {
 
       } catch (err) {
         console.error('Error loading project details from database:', err);
+        setWorkspaceStatus('failed');
         if (!hasLoadedFromCache) {
           setProjectLoadError(toFriendlyError(err, 'We could not load this project right now. Please refresh the page and try again.'));
         }
@@ -1773,6 +1817,7 @@ export default function ProjectView() {
 
   // Task 1 & 2: Manual Save Trigger & Ctrl+S Keyboard Shortcut
   const handleManualSave = async () => {
+    if (!workspaceReady) return;
     setSaveStatus('saving');
     try {
       const key = mapToBlockKey(activeTab);
@@ -1802,7 +1847,7 @@ export default function ProjectView() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTab, tabBlocks, docMeta, revisionHistory]);
+  }, [activeTab, tabBlocks, docMeta, revisionHistory, workspaceReady]);
 
   // Helper to construct lean, stripped blocks for high-speed network transmission to backend export engine
   const buildEnrichedExportBlocks = (blocksMap) => {
@@ -3976,7 +4021,15 @@ export default function ProjectView() {
           )}
 
           {/* Real-time Save Status Indicator */}
-          {saveStatus === 'saving' ? (
+          {!workspaceReady ? (
+            <div
+              id="workspace-save-status"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold shadow-2xs select-none"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 stroke-[2.5] ${workspaceStatus === 'loading' ? 'animate-spin' : ''}`} />
+              <span>{workspaceStatus === 'loading' ? 'Loading sections...' : 'Not loaded'}</span>
+            </div>
+          ) : saveStatus === 'saving' ? (
             <div 
               id="workspace-save-status"
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/80 text-amber-700 dark:text-amber-300 text-xs font-semibold shadow-2xs animate-pulse select-none"
@@ -4043,9 +4096,22 @@ export default function ProjectView() {
         ))}
       </div>
 
-      {/* Main Workspace Layout */}
-      <div className="flex-1 min-h-0 flex gap-5 overflow-hidden pb-1">
-        
+      {workspaceStatus === 'failed' && (
+        <div className="flex items-center justify-between gap-4 px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex-shrink-0">
+          <span>We could not load the latest version of this project, so it cannot be edited or exported yet.</span>
+          <button onClick={() => window.location.reload()} className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg cursor-pointer">Refresh</button>
+        </div>
+      )}
+
+      {/* Main Workspace Layout: read-only until the newest sections are loaded */}
+      <div inert={!workspaceReady && activeTab !== 'Project Details'} className="flex-1 min-h-0 flex gap-5 overflow-hidden pb-1">
+        {!workspaceReady && activeTab !== 'Project Details' && Object.keys(projectBlocks).length === 0 ? (
+          <div className="w-full h-full flex flex-col items-center justify-center space-y-4 bg-white dark:bg-slate-900 rounded-[24px] border border-slate-100 dark:border-slate-800">
+            <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600"></div>
+            <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">Loading sections. This can take a few seconds for a large project.</p>
+          </div>
+        ) : (
+        <>
         {activeTab === 'Project Details' && (
           <div className="w-full h-full min-h-0 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-[24px] shadow-sm border border-slate-100 dark:border-slate-800 p-8 space-y-8 animate-fade-in-up transition-colors">
             {/* Header Section */}
@@ -4070,6 +4136,8 @@ export default function ProjectView() {
               )}
             </div>
 
+            {/* Read-only until the newest sections are loaded; the page itself can still scroll */}
+            <div inert={!workspaceReady} className="space-y-8">
             {/* Layout Grid */}
             {/* Main Project & Document Setup (2 Columns) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
@@ -4656,6 +4724,7 @@ export default function ProjectView() {
               </div>
             </div>
 
+            </div>
           </div>
         )}
 
@@ -6449,6 +6518,8 @@ export default function ProjectView() {
               </div>
             </>
           )}
+        </>
+        )}
         </div>
         {/* Delete Impact Warning Modal */}
         {pendingDeleteReq && (
@@ -7583,7 +7654,7 @@ export default function ProjectView() {
       />
 
       {/* Floating Circular AI Copilot Trigger (Bottom-Right FAB) - only visible when Copilot is closed */}
-      {!isCopilotOpen && (
+      {workspaceReady && !isCopilotOpen && (
         <div className="fixed bottom-6 right-6 z-40 flex items-center gap-2 select-none no-print print:hidden animate-in fade-in zoom-in-95 duration-200">
           <button
             type="button"
@@ -7608,7 +7679,7 @@ export default function ProjectView() {
 
       {/* HumanoidReqSpec Copilot Drawer */}
       <AICopilotDrawer
-        isOpen={isCopilotOpen}
+        isOpen={workspaceReady && isCopilotOpen}
         onClose={() => setIsCopilotOpen(false)}
         projectId={id}
         projectBlocks={projectBlocks}
