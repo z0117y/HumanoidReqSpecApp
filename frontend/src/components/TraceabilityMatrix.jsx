@@ -842,7 +842,7 @@ export default function TraceabilityMatrix({
                         {row.br?.priority || 'High'}
                       </td>
                       <td className="p-1.5 text-slate-800 dark:text-slate-200 align-top break-words border border-slate-400 dark:border-slate-600">
-                        {row.br?.vv || row.br?.v_and_v || 'User acceptance'}
+                        {row.br?.vv || row.br?.v_and_v || '—'}
                       </td>
 
                       {/* STR / UC */}
