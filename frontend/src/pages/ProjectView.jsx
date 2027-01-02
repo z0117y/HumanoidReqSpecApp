@@ -18,6 +18,7 @@ import { guidelinesDB } from '../utils/guidelines';
 import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
+import { allApproversSigned, resolveProjectStatus } from '../utils/projectStatus';
 import TemplateHandbook, { TemplateHandbookModal } from '../components/TemplateHandbook';
 import AICopilotDrawer from '../components/AICopilotDrawer';
 import { useAIAudit } from '../context/AIAuditContext';
@@ -615,7 +616,7 @@ export default function ProjectView() {
         if (updateErr) throw updateErr;
 
         // Auto-update dateReviewed and docStatus if applicable
-        const allSigned = list.length > 0 && list.every(a => a.signature && a.signature !== 'Pending');
+        const allSigned = allApproversSigned(list);
         const updatedMeta = {
           ...docMeta,
           dateReviewed: todayStr,
@@ -623,7 +624,18 @@ export default function ProjectView() {
         };
         await saveDocMeta(updatedMeta);
 
-        setProject(prev => prev ? { ...prev, approvers: updatedApproversStr } : null);
+        // Only a Leader may update the project record. When a Member signs last, the
+        // page still shows Final because resolveProjectStatus reads docStatus.
+        const newStatus = allSigned ? resolveProjectStatus(project?.status, 'Final') : project?.status;
+        if (isLeader && newStatus !== project?.status) {
+          const { error: statusError } = await supabase
+            .from('projects')
+            .update({ status: newStatus })
+            .eq('project_id', id);
+          if (statusError) console.warn('Could not update the project status after signing:', statusError);
+        }
+
+        setProject(prev => prev ? { ...prev, approvers: updatedApproversStr, status: newStatus } : null);
         showAlert({
           type: 'success',
           title: 'Document Signed',
@@ -4233,7 +4245,7 @@ export default function ProjectView() {
                     <span>Table 1.1: Document Identification Details</span>
                   </div>
                   <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
-                    Status: <span className="font-bold text-slate-700 dark:text-slate-300">{project?.status || docMeta.docStatus || 'Draft'}</span>
+                    Status: <span className="font-bold text-slate-700 dark:text-slate-300">{resolveProjectStatus(project?.status, docMeta.docStatus)}</span>
                   </span>
                 </div>
 

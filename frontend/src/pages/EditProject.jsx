@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useDialog } from '../context/DialogContext';
 import { supabase } from '../supabaseClient';
 import SignatureModal from '../components/SignatureModal';
+import { resolveProjectStatus, statusAfterSignatureChange } from '../utils/projectStatus';
 import AuthorshipField from '../components/AuthorshipField';
 import { isUuid, extractUuid, getProjectSlug, resolveProjectByIdentifier } from '../utils/slugUtils';
 import {
@@ -87,15 +88,17 @@ export default function EditProject() {
   const [activeAppIndex, setActiveAppIndex] = useState(null);
   const handleSaveSignature = (saveData) => {
     if (activeAppIndex !== null) {
+      const changes = {};
       if (typeof saveData === 'object' && saveData !== null) {
-        const updated = [...approvers];
-        if (saveData.signature) updated[activeAppIndex].signature = saveData.signature;
-        if (saveData.chop) updated[activeAppIndex].chop = saveData.chop;
-        if (saveData.signedAt) updated[activeAppIndex].signedAt = saveData.signedAt;
-        setApprovers(updated);
+        if (saveData.signature) changes.signature = saveData.signature;
+        if (saveData.chop) changes.chop = saveData.chop;
+        if (saveData.signedAt) changes.signedAt = saveData.signedAt;
       } else {
-        updateApprover(activeAppIndex, 'signature', saveData);
+        changes.signature = saveData;
       }
+      const updated = approvers.map((a, i) => i === activeAppIndex ? { ...a, ...changes } : a);
+      setApprovers(updated);
+      setStatus(prev => statusAfterSignatureChange(prev, updated));
     }
   };
 
@@ -196,7 +199,6 @@ export default function EditProject() {
         } else {
           setKeywords([]);
         }
-        setStatus(projectData.status || 'Draft');
         if (projectData.doc_version) {
           setDocVersion(projectData.doc_version);
         }
@@ -233,6 +235,8 @@ export default function EditProject() {
         } catch (e) {
           console.debug('Error loading docMeta in EditProject:', e);
         }
+        const loadedStatus = resolveProjectStatus(projectData.status, parsedDocMeta.docStatus);
+        setStatus(loadedStatus);
         const initialWriterEntries = await verifyAuthorshipEntries(
           parseAuthorshipEntries(projectData.written_by, parsedDocMeta.writerEntries)
         );
@@ -357,7 +361,7 @@ export default function EditProject() {
           acquirer: projectData.acquirer || '',
           description: projectData.description || '',
           keywords: loadedKeywords,
-          status: projectData.status || 'Draft',
+          status: loadedStatus,
           docVersion: projectData.doc_version || 'v1.0',
           releaseDate: projectData.release_date || '',
           dateWritten: loadedDateWritten || '',
@@ -896,8 +900,9 @@ export default function EditProject() {
                             <button 
                               type="button" 
                               onClick={() => {
-                                updateApprover(idx, 'signature', 'Pending');
-                                updateApprover(idx, 'chop', null);
+                                const updated = approvers.map((a, i) => i === idx ? { ...a, signature: 'Pending', chop: null, signedAt: null } : a);
+                                setApprovers(updated);
+                                setStatus(prev => statusAfterSignatureChange(prev, updated));
                               }} 
                               className="text-xs text-red-500 hover:text-red-700 font-semibold ml-1 cursor-pointer"
                             >
