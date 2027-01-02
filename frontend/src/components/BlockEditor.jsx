@@ -117,7 +117,8 @@ export default function BlockEditor({
   isLeader = false,
   onOverrideLock,
   reviewCommentsMap = {},
-  onOpenCommentsModal
+  onOpenCommentsModal,
+  onBeforeDeleteRequirement
 }) {
   const { user } = useAuth();
   const { showAlert } = useDialog();
@@ -458,6 +459,7 @@ export default function BlockEditor({
   const handleDeleteRequirement = (index) => {
     const currentReqs = activeBlock.requirements || [];
     const targetReq = currentReqs[index];
+    if (targetReq?.reqId && onBeforeDeleteRequirement?.(activeBlock.id, targetReq.reqId)) return;
     if (targetReq?.reqId && typeof removeAuditResult === 'function') {
       removeAuditResult(projectId, activeBlock.id, targetReq.reqId);
     }

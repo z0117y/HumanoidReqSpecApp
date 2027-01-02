@@ -3721,20 +3721,22 @@ export default function ProjectView() {
     setShowAddReqRow(false);
   };
 
+  // Open the warning if other requirements link to this one; returns true when the delete must wait for an answer
+  const warnBeforeDeletingLinkedRequirement = (sectionId, reqIdToDelete) => {
+    const impacted = getDownstreamImpactedRequirements(reqIdToDelete, projectBlocks);
+    if (impacted.length === 0) return false;
+    setPendingDeleteReq({ sectionId, reqId: reqIdToDelete });
+    setImpactedReqsList(impacted);
+    return true;
+  };
+
   // Delete requirement and check for impact
   const handleInlineDeleteRequirement = (e, sectionId, reqIdToDelete) => {
     if (e && e.stopPropagation) e.stopPropagation();
     if (isBlockedByLock(sectionId)) return;
     
-    // Calculate impacted requirements
-    const impacted = getDownstreamImpactedRequirements(reqIdToDelete, projectBlocks);
-    if (impacted.length > 0) {
-      // Intercept and open warning modal
-      setPendingDeleteReq({ sectionId, reqId: reqIdToDelete });
-      setImpactedReqsList(impacted);
-      return;
-    }
-    
+    if (warnBeforeDeletingLinkedRequirement(sectionId, reqIdToDelete)) return;
+
     // Otherwise delete immediately
     executeDeleteRequirement(sectionId, reqIdToDelete);
   };
@@ -6528,6 +6530,7 @@ export default function ProjectView() {
                             onOverrideLock={handleLeaderOverrideLock}
                             reviewCommentsMap={reviewCommentsMap}
                             onOpenCommentsModal={(modalData) => setCommentModalData(modalData)}
+                            onBeforeDeleteRequirement={warnBeforeDeletingLinkedRequirement}
                           />
                         );
                       })()}
@@ -6545,8 +6548,8 @@ export default function ProjectView() {
         )}
         </div>
         {/* Delete Impact Warning Modal */}
-        {pendingDeleteReq && (
-          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        {pendingDeleteReq && createPortal(
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[99999] flex items-center justify-center p-4">
             <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200">
               <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-100 dark:border-rose-900/50 p-6 flex items-start gap-4">
                 <AlertTriangle className="w-10 h-10 text-rose-600 dark:text-rose-400 flex-shrink-0 bg-rose-100 dark:bg-rose-900/50 p-2 rounded-xl" />
@@ -6598,14 +6601,15 @@ export default function ProjectView() {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
 
         {/* Glossary Elicitation Popup Modal */}
         {glossaryModalData && (() => {
           const type = glossaryModalData.type || 'term';
-          return (
-            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          return createPortal(
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[99999] flex items-center justify-center p-4">
               <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col animate-in zoom-in-95 duration-200">
                 <div className="bg-indigo-600 text-white p-5 flex justify-between items-center" style={{ backgroundColor: '#4f46e5', color: '#ffffff' }}>
                   <h3 className="font-bold text-base flex items-center gap-1.5 !text-white" style={{ color: '#ffffff' }}>
@@ -6724,7 +6728,8 @@ export default function ProjectView() {
                   </button>
                 </div>
               </div>
-            </div>
+            </div>,
+            document.body
           );
         })()}
       </div>
