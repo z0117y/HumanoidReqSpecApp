@@ -1815,6 +1815,17 @@ export default function ProjectView() {
     });
   };
 
+  // Ask before the page is closed or reloaded while a change is still being saved
+  useEffect(() => {
+    if (saveStatus !== 'saving') return;
+    const warnBeforeLeaving = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [saveStatus]);
+
   // Task 1 & 2: Manual Save Trigger & Ctrl+S Keyboard Shortcut
   const handleManualSave = async () => {
     if (!workspaceReady) return;

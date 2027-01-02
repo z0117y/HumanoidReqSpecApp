@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, ShieldCheck, PenTool, Info, X } from 'lucide-react';
+import { BookOpen, ShieldCheck, PenTool, Info, Library, X } from 'lucide-react';
+import { templateReferences } from '../utils/templateReferences';
 
 const SECTIONS = [
   {
@@ -14,6 +15,12 @@ const SECTIONS = [
     title: 'Introduction for Humanoid-ReqSpec-Template',
     shortTitle: 'Introduction for Humanoid-ReqSpec-Template',
     icon: BookOpen
+  },
+  {
+    id: 'references',
+    title: 'References',
+    shortTitle: 'References',
+    icon: Library
   },
   {
     id: 'appendixA',
@@ -104,6 +111,7 @@ export default function TemplateHandbook({ initialSection = 'about', inModal = f
       >
         {activeSectionId === 'about' && <AboutContent />}
         {activeSectionId === 'introduction' && <IntroductionContent />}
+        {activeSectionId === 'references' && <ReferencesContent />}
         {activeSectionId === 'appendixA' && <AppendixAContent />}
         {activeSectionId === 'appendixB' && <AppendixBContent />}
       </main>
@@ -174,6 +182,32 @@ function AboutContent() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REFERENCES
+// ─────────────────────────────────────────────────────────────────────────────
+function ReferencesContent() {
+  return (
+    <div className="space-y-6 max-w-4xl text-slate-800 dark:text-slate-200 text-sm leading-relaxed">
+      <div className="border-b border-slate-100 dark:border-slate-800 pb-5">
+        <h1 className="text-2xl md:text-3xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">References</h1>
+      </div>
+      <ul className="space-y-3 list-none p-0 m-0">
+        {templateReferences.map((ref) => (
+          <li key={ref.text} className="pl-8 -indent-8 break-words">
+            {ref.text}
+            {ref.url && (
+              <>
+                {' '}
+                <a href={ref.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400 hover:underline break-all">{ref.url}</a>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

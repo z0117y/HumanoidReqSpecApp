@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import JoditEditorComponent from './JoditEditorComponent';
-import { Info, Plus, Trash2, Image, Upload, X, Table as TableIcon, CheckCircle2, Circle, BookOpen, HelpCircle, Sparkles, Check, Lock, MessageSquare, MessageSquarePlus } from 'lucide-react';
+import { Plus, Trash2, Image, Upload, X, Table as TableIcon, CheckCircle2, Circle, BookOpen, HelpCircle, Sparkles, Check, Lock, MessageSquare, MessageSquarePlus } from 'lucide-react';
 import { getSectionGuideline } from '../utils/guidelines';
+import SectionGuideline from './SectionGuideline';
 import { useAuth } from '../context/AuthContext';
 import RequirementDescriptionEditor from './RequirementDescriptionEditor';
 import { getStandardTableSkeleton } from '../utils/standardTableSkeletons';
@@ -714,18 +715,11 @@ export default function BlockEditor({
 
         <div className="p-4 space-y-4">
           {/* Section Guideline Content (Centered vertically in y-axis) */}
-          {sectionGuideline ? (
-            <div className="bg-indigo-50/60 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/70 rounded-2xl py-2.5 px-4 flex items-center gap-3.5 text-xs text-indigo-950 dark:text-indigo-100 leading-relaxed shadow-xs">
-              <div className="p-2 bg-indigo-100 dark:bg-indigo-900/80 border border-indigo-200 dark:border-indigo-700 rounded-xl text-indigo-700 dark:text-indigo-300 shadow-2xs flex items-center justify-center shrink-0">
-                <Info className="w-4 h-4" />
-              </div>
-              <div className="flex-1 min-w-0 flex items-center">
-                <p className="font-normal text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed text-xs m-0">
-                  {sectionGuideline}
-                </p>
-              </div>
-            </div>
-          ) : null}
+          <SectionGuideline
+            key={activeBlock.id}
+            text={sectionGuideline}
+            onOpenReferences={onOpenHandbook ? () => onOpenHandbook('references') : undefined}
+          />
 
           {/* Requirements Table */}
           <div className="space-y-2.5">

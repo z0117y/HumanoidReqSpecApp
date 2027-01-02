@@ -7,6 +7,8 @@ import {
   BookOpen, HelpCircle, Printer
 } from 'lucide-react';
 import { printRtmPdf } from '../utils/rtmPdfExport';
+import SectionGuideline from './SectionGuideline';
+import { guidelinesDB } from '../utils/guidelines';
 
 const getCategory = (reqId, sectionId = '', sectionTitle = '') => {
   const upper = (reqId || '').toUpperCase();
@@ -501,6 +503,8 @@ export default function TraceabilityMatrix({
           )}
         </div>
       </div>
+
+      <SectionGuideline text={guidelinesDB['2']} />
 
       {/* Overview Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
